@@ -136,10 +136,11 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
 │   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
 ├── installer/                     # 一键安装包源码（C# WinForms，内嵌客户端 exe）
-│   ├── Installer.cs               # 安装 / 卸载界面与逻辑（自定义目录、快捷方式、卸载注册表、静默模式）
-│   ├── build.ps1                  # 构建脚本：用系统 csc.exe 把 deploy-client/dist/NAS部署助手.exe 作为资源嵌入
-│   ├── app.ico / app.manifest     # 安装程序图标与清单
-│   ├── NAS部署助手-一键安装包.exe    # 已构建的一键安装包（19,000,320 字节，内嵌最新客户端）
+│   ├── Installer.cs               # 安装 / 卸载界面与逻辑（自定义目录、快捷方式、卸载注册表、静默模式、桌面刷新）
+│   ├── build.ps1                  # 构建脚本：用系统 csc.exe 把 deploy-client/dist/NAS部署助手.exe 与 nas.ico 内嵌
+│   ├── nas.ico / app.manifest     # NAS 图标（16~256 六种尺寸）与安装程序清单
+│   ├── make-icon.ps1              # 用 System.Drawing 重绘 nas.ico（改图标后跑一次即可）
+│   ├── NAS部署助手-一键安装包.exe    # 已构建的一键安装包（19,063,296 字节，内嵌最新客户端与 NAS 图标）
 │   └── 安装界面预览.png
 ├── docs/screenshots/              # README 首屏界面截图（部署工具 / GitHub 镜像商店 / Docker Hub 商店）
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用

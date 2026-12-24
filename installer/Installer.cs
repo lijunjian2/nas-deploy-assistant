@@ -19,6 +19,8 @@ namespace NASSetup
         public const string AppName = "NAS部署助手";
         public const string AppExe = "NAS部署助手.exe";
         public const string PayloadRes = "NASDeployPayload";
+        public const string IconRes = "NASIcon";
+        public const string IconFile = "NAS部署助手.ico";
         public const string UninstExe = "uninstall.exe";
         public const string UninstKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NAS部署助手";
         public const string AppVersion = "1.0.0";
@@ -100,6 +102,26 @@ namespace NASSetup
                 return true;
             }
             catch { return false; }
+        }
+    }
+
+    internal static class ShellRefresh
+    {
+        private const int SHCNE_ASSOCCHANGED = 0x08000000;
+        private const uint SHCNF_IDLIST = 0x0000;
+        private const uint SHCNF_FLUSHNOWAIT = 0x2000;
+
+        [DllImport("shell32.dll", CharSet = CharSet.Auto)]
+        private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+        /// 通知资源管理器刷新桌面 / 开始菜单，否则新建的 .lnk 要等系统自己刷新才会出现。
+        public static void Apply()
+        {
+            try
+            {
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
         }
     }
 
@@ -278,7 +300,7 @@ namespace NASSetup
             }
 
             cb(86, "正在创建快捷方式...");
-            string icon = target + ",0";
+            string icon = ReleaseIcon(dir) + ",0";
             if (desktopShortcut)
             {
                 if (!TryCreateAt(Paths.CommonDesktopLink, target, dir, icon))
@@ -303,9 +325,33 @@ namespace NASSetup
                 TryRemoveEmptyFolder(Paths.UserStartMenuFolder);
             }
 
+            ShellRefresh.Apply();
+
             cb(94, "正在写入卸载信息...");
             WriteUninstallRegistry(dir);
             cb(100, "安装完成。");
+        }
+
+        /// 把内置的 NAS 图标释放到安装目录，桌面 / 开始菜单快捷方式统一用它。
+        private static string ReleaseIcon(string dir)
+        {
+            try
+            {
+                string path = Path.Combine(dir, Config.IconFile);
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(Config.IconRes))
+                {
+                    if (s != null)
+                    {
+                        using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            s.CopyTo(fs);
+                        }
+                        if (File.Exists(path)) return path;
+                    }
+                }
+            }
+            catch { }
+            return Paths.AppExeIn(dir);
         }
 
         private static bool TryCreateAt(string linkPath, string target, string dir, string icon)
@@ -382,6 +428,7 @@ namespace NASSetup
             ShortcutUtil.Delete(Paths.UserStartMenuLink);
             TryRemoveEmptyFolder(Paths.StartMenuFolder);
             TryRemoveEmptyFolder(Paths.UserStartMenuFolder);
+            ShellRefresh.Apply();
 
             cb(40, "正在清理卸载信息...");
             try
