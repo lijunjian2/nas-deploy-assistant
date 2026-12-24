@@ -11,7 +11,7 @@ Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电
 
 ## 一、下载与使用
 
-1. 下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.1.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
+1. 下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.2.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
 2. 在「部署」页填写 NAS 地址、1Panel 面板端口与 API 密钥，测试连接。
 3. 在「GitHub 商店 / Docker Hub 商店 / 1Panel 应用商店」选择项目，点「一键部署」即可按 Compose 部署到 NAS。
 
@@ -111,7 +111,7 @@ set SKIP_HUB_LIVE=1
 python -m unittest test_app_store test_accel_ai test_onepanel_store test_dockerhub_store test_github_oauth test_dockerhub_auth test_deploy_engine
 
 python run_ui_check.py             :: 生成前端检查素材 ui_check_build/
-node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 164 项界面断言
+node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 178 项界面断言
 ```
 
 ## 七、安全说明
