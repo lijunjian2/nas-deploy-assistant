@@ -628,6 +628,40 @@ function setStatus(text, cls='') {
   $('status').className = 'status ' + cls;
   $('status').innerHTML = text;
 }
+// 界面异常统一记录并把最近一条显示到状态栏，避免初始化失败时界面静默空白、无从排查
+window.__uiErrors = window.__uiErrors || [];
+function uiError(msg) {
+  const text = String((msg && msg.message) || msg || '').trim();
+  if (!text) return;
+  window.__uiErrors.push(text);
+  try { console.error('[界面异常]', text); } catch (e) {}
+  try {
+    const el = $('status');
+    if (el) { el.className = 'status err'; el.textContent = '界面异常：' + text; }
+  } catch (e) {}
+}
+window.addEventListener('error', e => { if (e && e.message) uiError(e.message); });
+window.addEventListener('unhandledrejection', e => {
+  const r = e && e.reason;
+  uiError((r && (r.message || r)) || '未处理的异步异常');
+});
+// pywebview 在页面加载完成后才注入 window.pywebview 并派发 pywebviewready 事件，
+// 页面脚本执行时它还不存在：所有后端接口调用都要等它就绪，否则启动初始化会整体中断
+const apiReady = new Promise(resolve => {
+  const hasApi = () => !!(window.pywebview && window.pywebview.api && Object.keys(window.pywebview.api).length > 0);
+  if (hasApi()) { resolve(); return; }
+  let done = false;
+  let timer = null;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (timer) clearInterval(timer);
+    resolve();
+  };
+  window.addEventListener('pywebviewready', finish, { once: true });
+  timer = setInterval(() => { if (hasApi()) finish(); }, 80);
+  setTimeout(finish, 20000);
+});
 function appendLog(item) {
   const div = document.createElement('div');
   div.innerHTML = `<span class="t">[${esc(item.t)}]</span><span class="${esc(item.level)}">${esc(item.msg)}</span>`;
@@ -660,6 +694,7 @@ function apiCall(name, ms, ...args) {
       reject(new Error(`请求 ${name} 超时（${(limit / 1000).toFixed(limit < 1000 ? 1 : 0)} 秒无响应）`));
     }, limit);
     Promise.resolve()
+      .then(() => apiReady)
       .then(() => pywebview.api[name](...args))
       .then(v => { if (done) return; done = true; clearTimeout(timer); resolve(v); },
             e => { if (done) return; done = true; clearTimeout(timer); reject(e); });
@@ -1236,7 +1271,7 @@ const Store = {
   ghPage: 1, ghTotal: 0, ghQuery: '', ghPerPage: 20,
 
   async init() {
-    $('storeCategory').innerHTML = CATEGORIES.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    this.setCategoryOptions(CATEGORIES);
     try {
       this.items = await pywebview.api.store_catalog() || [];
     } catch (e) {
@@ -1250,7 +1285,9 @@ const Store = {
   },
 
   setCategoryOptions(list) {
-    $('storeCategory').innerHTML = list.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    const sel = $('storeCategory');
+    sel.innerHTML = list.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    if (list.length) sel.value = list[0];
   },
 
   async setSource(src) {
@@ -1383,8 +1420,11 @@ const Store = {
   render() {
     if (this.source === 'onepanel') { this.renderOp(); return; }
     if (this.source === 'github') { this.renderGh(); return; }
+    // 分类下拉为空（初始化未完成或异常）时自动补齐并按「全部」筛选，避免整个列表被筛成 0 项
+    const sel = $('storeCategory');
+    if (!sel.options.length) this.setCategoryOptions(CATEGORIES);
     const q = $('storeSearch').value.trim().toLowerCase();
-    const cat = $('storeCategory').value;
+    const cat = sel.value || '全部';
     const list = this.items.filter(a => {
       if (cat !== '全部' && a.category !== cat) return false;
       if (!q) return true;
@@ -1453,7 +1493,9 @@ const Store = {
 
   renderOp() {
     const q = $('storeSearch').value.trim().toLowerCase();
-    const cat = $('storeCategory').value;
+    const sel = $('storeCategory');
+    if (!sel.options.length) this.setCategoryOptions(this.opCats && this.opCats.length ? this.opCats : ['全部']);
+    const cat = sel.value || '全部';
     const list = this.opItems.filter(a => {
       const tags = a.tags || [];
       if (cat !== '全部' && !tags.includes(cat) && a.category !== cat) return false;
@@ -3196,17 +3238,26 @@ $('aiSaveBtn').addEventListener('click', () => AiPanel.save());
 $('aiTestBtn').addEventListener('click', () => AiPanel.test());
 $('aiFixBtn').addEventListener('click', () => AiPanel.fix());
 
-(async () => {
-  $('deployCode').value = await pywebview.api.default_code();
-  // 各模块独立启动：商店 / 镜像目录的加载互不阻塞，任一接口慢也不会让 Docker Hub 商店停在空白或加载中
-  Store.init();
-  Hub.init();
-  GhToken.init();
-  GhOauth.refresh();
-  Accel.probe(false);
-  AiPanel.init();
+// 等 pywebview 注入完成后再启动各模块（此前 pywebview 不存在，直接调用会抛 ReferenceError 让所有初始化静默中断）；
+// 每个模块独立启动、单独捕获异常：任一接口慢或失败都不影响其它模块
+apiReady.then(() => {
+  const boot = (name, fn) => {
+    try {
+      const p = fn();
+      if (p && typeof p.catch === 'function') p.catch(err => uiError(name + '失败：' + ((err && err.message) || err)));
+    } catch (err) {
+      uiError(name + '失败：' + ((err && err.message) || err));
+    }
+  };
+  boot('加载部署代码', async () => { $('deployCode').value = await pywebview.api.default_code(); });
+  boot('商店初始化', () => Store.init());
+  boot('Docker Hub 商店初始化', () => Hub.init());
+  boot('访问令牌初始化', () => GhToken.init());
+  boot('GitHub 授权状态刷新', () => GhOauth.refresh());
+  boot('加速线路探测', () => Accel.probe(false));
+  boot('AI 诊断面板初始化', () => AiPanel.init());
   setInterval(pollLogs, 250);
-})();
+});
 </script>
 </body>
 </html>

@@ -478,6 +478,14 @@ assert_js = r"""
   $('storeCategory').value = '全部';
   $('storeCategory').dispatchEvent(new Event('change'));
 
+  // 分类下拉被清空（例如启动初始化被意外打断）时，列表仍应自动补齐分类并按「全部」显示 21 个内置精选
+  $('storeCategory').innerHTML = '';
+  Store.render();
+  ok('分类下拉为空时自动补齐并按「全部」显示全部项目',
+     $('storeCategory').options.length === 7 && $('storeCategory').value === '全部'
+     && document.querySelectorAll('#appList .app-card').length === 21,
+     $('storeCategory').options.length + ' | ' + $('storeCategory').value + ' | ' + document.querySelectorAll('#appList .app-card').length);
+
   $('user').value = 'nas';
   $('pwd').value = 'secret';
   click(document.querySelector('#appList .app-card[data-app="jellyfin"]'));

@@ -11,11 +11,13 @@ Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电
 
 ## 一、下载与使用
 
-1. 下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.4.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
+1. 下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.5.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
 2. 在「部署」页填写 NAS 地址、1Panel 面板端口与 API 密钥，测试连接。
 3. 在「GitHub 商店 / Docker Hub 商店 / 1Panel 应用商店」选择项目，点「一键部署」即可按 Compose 部署到 NAS。
 
 > 客户端只在本机读写自己的缓存目录 `%USERPROFILE%\.nas-deploy-assistant`，登录凭据仅保存在本机，不上传到任何服务器。
+>
+> 界面会等桌面桥接（pywebview 的 `pywebviewready` 事件）就绪后再启动商店、Docker Hub 镜像目录、GitHub 授权状态等模块，各模块独立加载、单独捕获异常；任一初始化异常会显示在窗口底部状态栏（红色）并记录在页面错误列表，不会静默空白；商店分类下拉为空时也会自动补齐并按「全部」显示项目。
 
 ## 二、GitHub 登录与公共仓库访问（如何解决匿名 403 / 每分钟限额）
 
@@ -89,8 +91,9 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── deploy_engine.py           # 部署引擎（生成 compose / 上传 NAS / 启动）
 │   ├── compose_doctor.py          # Compose 校验与 AI 自动修复
 │   ├── build_client.py            # PyInstaller 打包脚本
-│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（202 项）
-│   ├── test_*.py                  # 离线单元测试（163 项，5 项按环境跳过）
+│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（203 项）
+│   ├── ui_boot_check.mjs          # 真实启动时序检查：桥接就绪后才初始化（13 项）
+│   ├── test_*.py                  # 离线单元测试（168 项，5 项按环境跳过）
 │   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
 │   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用
@@ -113,10 +116,11 @@ python build_client.py dist        :: 重新打包单文件 exe 到 dist/NAS部�
 cd deploy-client
 set SKIP_GITHUB_LIVE=1
 set SKIP_HUB_LIVE=1
-python -m unittest test_app_store test_accel_ai test_onepanel_store test_dockerhub_store test_github_oauth test_dockerhub_auth test_deploy_engine
+python -m unittest test_app_store test_accel_ai test_onepanel_store test_dockerhub_store test_github_oauth test_dockerhub_auth test_deploy_engine test_ui_boot
 
 python run_ui_check.py             :: 生成前端检查素材 ui_check_build/
-node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 202 项界面断言
+node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 203 项界面断言
+node ui_boot_check.mjs             :: 模拟真实桌面端「桥接晚于页面加载注入」，验证各模块自动初始化（13 项）
 ```
 
 ## 七、安全说明
