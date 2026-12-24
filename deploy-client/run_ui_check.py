@@ -339,6 +339,30 @@ window.pywebview = { api: {
     return {online: true, error: '', fallback: true, total: 57, page: page || 1, page_size: 25, source: '1ms',
       hint: '已通过国内镜像搜索服务（1ms.run）检索 Docker Hub 全量镜像：共 57 个结果，当前第 ' + (page || 1) + ' 页', items: pageItems};
   },
+  hub_catalog_page: async (page) => {
+    window.__calls.push({fn:'hub_catalog_page', page: page || 1});
+    const enabled = (window.__mirrors.enabled_hosts || []).slice();
+    if (!enabled.length) return {online: false, items: [], total: 0, error: '未勾选任何可用的国内镜像仓库，请至少勾选一个可用仓库', hosts: [], skipped: []};
+    const searchHosts = enabled.filter(h => h === 'docker.1ms.run' || h === 'hub.rat.dev');
+    if (!searchHosts.length) return {online: false, items: [], total: 0, error: enabled.join('、') + ' 不支持列出镜像目录（HTTP 405）', hosts: [], skipped: enabled};
+    const mk = (id, repo, desc, official, pulls, stars) => ({id, name: repo, repo, image: repo, tag: 'latest', category: '镜像目录',
+      port: 0, ports: [], volumes: [], env: {TZ: 'Asia/Shanghai'}, tagline: desc, intro: desc, highlights: [],
+      official, pulls, stars, updated: '2026-12-01', readiness: 'tcp', builtin: false, source: 'mirror_catalog'});
+    const PAGES = {
+      1: [mk('hubs-alist', 'alist', '一个支持多种存储的文件列表程序（镜像目录第 1 项）', false, 1234000, 43000),
+          mk('hubs-vaultwarden-server', 'vaultwarden/server', '轻量 Bitwarden 兼容密码服务器', false, 560000, 12000),
+          mk('hubs-uptime-kuma', 'uptime-kuma', '自托管监控工具', true, 88000, 9000)],
+      2: [mk('hubs-jc21-nginx-proxy-manager', 'jc21/nginx-proxy-manager', '反向代理与证书管理面板', false, 320000, 15000),
+          mk('hubs-homeassistant-home-assistant', 'homeassistant/home-assistant', '开源智能家居平台', false, 410000, 8000),
+          mk('hubs-immich-app-immich', 'immich-app/immich', '自托管照片视频备份', false, 210000, 30000)],
+      3: [mk('hubs-nextcloud', 'nextcloud', '自托管网盘与协作平台', true, 190000, 7000)]
+    };
+    const items = PAGES[page || 1] || [];
+    return {online: true, items, total: 7, page: page || 1, page_size: 24, source: '1ms',
+      hosts: searchHosts, mirror_hosts: enabled, skipped: enabled.filter(h => !searchHosts.includes(h)),
+      has_more: (page || 1) < 3, error: '',
+      hint: '镜像目录来自已勾选的国内镜像仓库（' + searchHosts.join('、') + '）：共 7 个镜像，当前第 ' + (page || 1) + ' 页'};
+  },
   accel_status: async (force) => {
     window.__calls.push({fn:'accel_status', force: !!force});
     return {ok: true,
@@ -752,11 +776,32 @@ assert_js = r"""
 
   // ---- Docker Hub 商店 ----
   click(document.querySelector('.tab[data-tab="hub"]'));
-  await sleep(120);
+  await sleep(160);
   ok('切换到 Docker Hub 商店', $('tabHub').hidden === false && $('tabDeploy').hidden === true && $('tabStore').hidden === true);
   ok('Docker Hub 加速线路提示', $('hubAccelHint').textContent.includes('Docker Hub 自动加速') && $('hubAccelHint').textContent.includes('docker.1ms.run'), $('hubAccelHint').textContent);
-  ok('Docker Hub 镜像卡片数=16', document.querySelectorAll('#hubList .app-card').length === 16, document.querySelectorAll('#hubList .app-card').length);
-  ok('默认选中 nginx 详情含介绍', $('hubDetail').innerText.includes('Nginx') && $('hubDetail').innerText.includes('反向代理') && $('hubDetail').innerText.includes('80'));
+  const catCall1 = window.__calls.filter(c => c.fn === 'hub_catalog_page')[0];
+  ok('进入商店即加载已勾选镜像仓库的镜像目录', !!catCall1 && catCall1.page === 1
+     && window.__calls.some(c => c.fn === 'hub_catalog'), JSON.stringify(catCall1));
+  ok('商店列表展示已勾选仓库里的镜像目录', document.querySelectorAll('#hubList .app-card').length === 3
+     && $('hubList').innerText.includes('alist') && $('hubList').innerText.includes('vaultwarden/server')
+     && $('hubList').innerText.includes('uptime-kuma')
+     && document.querySelectorAll('#hubList .hub-search-tag').length === 3
+     && document.querySelector('#hubList .hub-search-tag').textContent === '镜像目录',
+     document.querySelectorAll('#hubList .app-card').length);
+  ok('镜像目录标注来源仓库与镜像总数', $('hubCount').textContent.includes('镜像目录')
+     && $('hubCount').textContent.includes('docker.1ms.run') && $('hubCount').textContent.includes('共 7 个镜像')
+     && $('hubCount').textContent.includes('已显示 3 个') && $('hubCount').textContent.includes('第 1 页'),
+     $('hubCount').textContent);
+  ok('镜像目录底部提供加载下一页', !$('hubMoreBar').hidden && !!$('hubDirMoreBtn')
+     && $('hubMoreBar').innerText.includes('已显示 3 / 共 7 个镜像'), $('hubMoreBar').innerText);
+  ok('默认选中镜像目录首个镜像并展示介绍', $('hubDetail').innerText.includes('alist')
+     && $('hubDetail').innerText.includes('文件列表程序'), $('hubDetail').innerText.slice(0, 120));
+  ok('镜像地址勾选界面默认隐藏', $('mirrorBox').hidden === true && $('mirrorToggleBtn').hidden === false
+     && $('mirrorToggleBtn').textContent === '镜像仓库设置');
+  click($('mirrorToggleBtn'));
+  ok('点击镜像仓库设置可临时展开勾选界面', $('mirrorBox').hidden === false && $('mirrorToggleBtn').textContent === '收起镜像仓库设置');
+  click($('mirrorToggleBtn'));
+  ok('再次点击镜像仓库设置重新隐藏', $('mirrorBox').hidden === true && $('mirrorToggleBtn').textContent === '镜像仓库设置');
   ok('国内镜像仓库地址面板已加载', window.__calls.some(c => c.fn === 'hub_mirrors')
      && document.querySelectorAll('#mirrorList .mirror-item').length === 5, document.querySelectorAll('#mirrorList .mirror-item').length);
   ok('镜像仓库面板标注可用数量与最快线路', $('mirrorSummary').textContent.includes('3 个可正常拉取')
@@ -795,6 +840,10 @@ assert_js = r"""
   ok('勾选全部可用恢复 3 个镜像仓库', !!allCall && allCall.hosts.length === 3
      && document.querySelectorAll('#mirrorList [data-mirror-check]:checked').length === 3
      && $('mirrorSummary').textContent.includes('已勾选 3 个仓库'), JSON.stringify(allCall));
+  await sleep(120);
+  ok('调整镜像仓库勾选后自动按新勾选刷新镜像目录', window.__calls.filter(c => c.fn === 'hub_catalog_page').length >= 4
+     && document.querySelectorAll('#hubList .app-card').length === 3
+     && $('hubCount').textContent.includes('镜像目录'), window.__calls.filter(c => c.fn === 'hub_catalog_page').length);
 
   // ---- Docker Hub 账号登录（获取仓库 Token）----
   ok('Docker Hub 商店显示仓库账号登录入口', !$('hubLoginBtn').hidden && $('hubLogoutBtn').hidden && $('hubAuthChip').hidden
@@ -839,8 +888,9 @@ assert_js = r"""
   ok('详情页提供拉取线路下拉且默认为官方', $('hubMirror') && $('hubMirror').value === ''
      && $('hubMirror').options.length === 4, $('hubMirror') ? $('hubMirror').options.length : -1);
   await sleep(150);
-  ok('实时标签已加载到下拉框', $('hubTag').options.length === 4 && [...$('hubTag').options].some(o => o.value === '1.27-alpine'), $('hubTag').options.length);
-  ok('实时标签提示文案', $('hubTagHint').textContent.includes('实时标签'));
+  ok('镜像目录条目选中后读取实时标签', $('hubTag').options.length === 2
+     && [...$('hubTag').options].some(o => o.value === 'stable'), $('hubTag').options.length);
+  ok('实时标签提示文案', $('hubTagHint').textContent.includes('已读取 2 个实时标签'), $('hubTagHint').textContent);
 
   $('hubCategory').value = '数据库';
   $('hubCategory').dispatchEvent(new Event('change'));
@@ -950,6 +1000,31 @@ assert_js = r"""
      && $('hubList').innerText.includes('libtest/demo'), $('status').innerText);
   const mirrorCard = document.querySelector('#hubList .app-card');
   ok('回退结果保留镜像元数据端口', !!mirrorCard && $('hubList').innerText.includes('8080'), $('hubList').innerText.slice(0, 120));
+
+  // ---- 镜像目录翻页（已勾选仓库里的镜像目录）----
+  $('hubSearch').value = '';
+  $('hubSearch').dispatchEvent(new Event('input'));
+  await sleep(80);
+  ok('清空搜索后回到镜像目录并保留当前选中条目', document.querySelectorAll('#hubList .app-card').length === 4
+     && document.querySelector('#hubList .app-card').classList.contains('active')
+     && $('hubCount').textContent.includes('镜像目录') && $('hubCount').textContent.includes('已显示 3 个'),
+     document.querySelectorAll('#hubList .app-card').length + ' | ' + $('hubCount').textContent);
+  const catBefore = window.__calls.filter(c => c.fn === 'hub_catalog_page').length;
+  click($('hubDirMoreBtn'));
+  await sleep(160);
+  const catCall2 = window.__calls.filter(c => c.fn === 'hub_catalog_page').pop();
+  ok('加载镜像目录下一页请求第 2 页', window.__calls.filter(c => c.fn === 'hub_catalog_page').length === catBefore + 1
+     && catCall2.page === 2, JSON.stringify(catCall2));
+  ok('镜像目录第 2 页追加到列表并更新计数', document.querySelectorAll('#hubList .app-card').length === 7
+     && $('hubList').innerText.includes('jc21/nginx-proxy-manager') && $('hubList').innerText.includes('immich-app/immich')
+     && $('hubCount').textContent.includes('已显示 6 个') && $('hubCount').textContent.includes('第 2 页')
+     && $('hubMoreBar').innerText.includes('第 3 页'), $('hubCount').textContent);
+  click($('hubDirMoreBtn'));
+  await sleep(160);
+  ok('镜像目录加载完最后一页后隐藏加载更多', document.querySelectorAll('#hubList .app-card').length === 8
+     && $('hubList').innerText.includes('nextcloud') && $('hubList').innerText.includes('alist')
+     && $('hubCount').textContent.includes('已显示 7 个') && $('hubMoreBar').hidden === true,
+     document.querySelectorAll('#hubList .app-card').length + ' | ' + $('hubCount').textContent);
 
   // ---- GitHub Token 设置 ----
   ok('GitHub Token 默认提示未配置', $('ghTokenState').textContent.includes('未配置'), $('ghTokenState').textContent);

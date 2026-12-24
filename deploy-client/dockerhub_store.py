@@ -1049,6 +1049,170 @@ def mirror_search(query: str, page: int = 1, page_size: int = 25, timeout: float
     return result
 
 
+def _map_catalog_name(raw_name: str, host: str = "") -> dict | None:
+    """把 Registry v2 `_catalog` 返回的仓库名映射成商店条目（无简介/拉取数，仅目录项）。"""
+    name = str(raw_name or "").strip()
+    if not name:
+        return None
+    display = name[len("library/"):] if name.startswith("library/") else name
+    try:
+        parse_image_ref(display)
+    except DeployError:
+        return None
+    official = "/" not in display
+    from_host = f"来自 {host} 镜像目录" if host else "来自镜像仓库目录"
+    return {
+        "id": "hubs-" + re.sub(r"[^a-z0-9]+", "-", display.lower()),
+        "name": display,
+        "repo": display,
+        "image": display,
+        "tag": "latest",
+        "category": "镜像目录",
+        "port": 0,
+        "ports": [],
+        "volumes": [],
+        "env": {"TZ": "Asia/Shanghai"},
+        "tagline": f"Docker Hub 官方镜像（{from_host}）" if official else f"Docker Hub 镜像（{from_host}）",
+        "intro": f"{'Docker Hub 官方镜像' if official else 'Docker Hub 镜像'}，{from_host}；点击后自动读取实时标签、端口与数据卷。",
+        "highlights": [],
+        "official": official,
+        "pulls": 0,
+        "stars": 0,
+        "updated": "",
+        "readiness": "tcp",
+        "builtin": False,
+        "source": "mirror_catalog",
+    }
+
+
+def _registry_catalog_page(host: str, page: int = 1, page_size: int = 24, timeout: float = 8.0,
+                          force: bool = False) -> dict:
+    """读取单个镜像仓库的 Registry v2 `/v2/_catalog` 仓库清单（游标翻页，按页缓存 10 分钟）。
+
+    返回 {"items": [...], "has_more": bool, "next_cursor": str}；仓库不支持或未授权时抛 DeployError。
+    """
+    host = mirror_host(host)
+    page = max(1, int(page or 1))
+    page_size = max(1, min(200, int(page_size or 24)))
+    key = f"hub:rcatalog:{host}:{page}:{page_size}"
+    if not force:
+        cached = net_accel.cache_get(key, ttl=600.0)
+        if isinstance(cached, dict) and "items" in cached:
+            return cached
+    cursor = ""
+    if page > 1:
+        prev = _registry_catalog_page(host, page - 1, page_size, timeout=timeout, force=force)
+        cursor = prev.get("next_cursor") or ""
+        if not cursor:
+            empty = {"items": [], "has_more": False, "next_cursor": ""}
+            net_accel.cache_set(key, empty)
+            return empty
+    params = {"n": page_size}
+    if cursor:
+        params["last"] = cursor
+    url = f"https://{host}/v2/_catalog?" + urllib.parse.urlencode(params)
+    headers = {"User-Agent": "nas-deploy-assistant", "Accept": "application/json"}
+    try:
+        try:
+            resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            challenge = (exc.headers.get("WWW-Authenticate") or "") if exc.headers else ""
+            if exc.code != 401 or not challenge.lower().startswith("bearer"):
+                raise DeployError(f"{host} 不支持列出镜像目录（HTTP {exc.code}）") from exc
+            token = _bearer_token(challenge, timeout)
+            if not token:
+                raise DeployError(f"{host} 列出镜像目录需要令牌，获取失败（HTTP 401）") from exc
+            resp = urllib.request.urlopen(
+                urllib.request.Request(url, headers={**headers, "Authorization": f"Bearer {token}"}), timeout=timeout)
+        with resp:
+            raw = resp.read(4 * 1024 * 1024)
+            link = resp.headers.get("Link") or resp.headers.get("link") or ""
+    except DeployError:
+        raise
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        raise DeployError(f"无法连接 {host} 读取镜像目录：{exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError as exc:
+        raise DeployError(f"{host} 镜像目录响应不是合法 JSON") from exc
+    names = data.get("repositories") if isinstance(data, dict) else None
+    items = [it for it in (_map_catalog_name(n, host) for n in (names or [])) if it]
+    next_cursor = ""
+    m = re.search(r'<([^>]+)>\s*;\s*rel="?next"?', link or "")
+    if m:
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(m.group(1)).query)
+        next_cursor = (qs.get("last") or [""])[0]
+    result = {"items": items, "has_more": bool(next_cursor), "next_cursor": next_cursor}
+    net_accel.cache_set(key, result)
+    return result
+
+
+def mirror_catalog(page: int = 1, page_size: int = 24, timeout: float = 8.0, force: bool = False) -> dict:
+    """列出「已勾选的国内镜像仓库」里的镜像目录（按页返回）。
+
+    数据来源：
+    1. 已勾选 docker.1ms.run / hub.rat.dev 时，走 1ms.run 全量镜像目录（含简介、拉取数、Star，可翻页到底）；
+    2. 否则（或 1ms 目录失败时）逐个尝试已勾选仓库的 Registry v2 `/v2/_catalog` 仓库清单。
+    """
+    page = max(1, int(page or 1))
+    page_size = max(1, min(50, int(page_size or 24)))
+    enabled = enabled_mirrors()
+    if enabled is not None:
+        hosts = list(dict.fromkeys(mirror_host(h) for h in enabled if mirror_host(h)))
+    else:
+        cached = net_accel.cache_get("hub:mirrors:v1", ttl=MIRROR_STATUS_TTL)
+        if isinstance(cached, dict) and cached.get("usable"):
+            hosts = list(dict.fromkeys(mirror_host(b) for b in cached["usable"]))
+        else:
+            hosts = [mirror_host(site["base"]) for site in MIRROR_SITES if site.get("public", True)]
+    if not hosts:
+        return {"online": False, "items": [], "total": 0, "page": page, "page_size": page_size,
+                "source": "", "hosts": [], "mirror_hosts": [], "skipped": [], "has_more": False,
+                "error": "未勾选任何可用的国内镜像仓库，请至少勾选一个可用仓库"}
+
+    skipped: list[str] = []
+    errors: list[str] = []
+    search_hosts = [h for h in hosts if h in SEARCH_MIRROR_HOSTS]
+    if search_hosts:
+        try:
+            res = mirror_search("", page, page_size, timeout=max(6.0, float(timeout)), force=force)
+            items = []
+            for it in res.get("items") or []:
+                row = dict(it)
+                row["source"] = "mirror_catalog"
+                row["category"] = "镜像目录"
+                items.append(row)
+            total = int(res.get("total") or 0)
+            return {
+                "online": True, "items": items, "total": total,
+                "page": int(res.get("page") or page), "page_size": int(res.get("page_size") or page_size),
+                "source": "1ms", "hosts": search_hosts, "mirror_hosts": hosts,
+                "skipped": [h for h in hosts if h not in search_hosts], "has_more": True,
+                "error": "",
+                "hint": f"镜像目录来自已勾选的国内镜像仓库（{'、'.join(search_hosts)}）：共 {total} 个镜像，当前第 {page} 页",
+            }
+        except Exception as exc:  # noqa: BLE001 - 1ms 目录失败时继续尝试 _catalog
+            errors.append(f"1ms 全量镜像目录：{exc}")
+
+    for host in hosts:
+        try:
+            res = _registry_catalog_page(host, page, page_size, timeout=timeout, force=force)
+            return {
+                "online": True, "items": res["items"], "total": 0, "page": page, "page_size": page_size,
+                "source": "catalog", "hosts": [host], "mirror_hosts": hosts,
+                "skipped": [h for h in hosts if h != host], "has_more": bool(res.get("has_more")),
+                "error": "",
+                "hint": f"镜像目录来自已勾选镜像仓库 {host} 的仓库清单（Registry v2 _catalog）",
+            }
+        except Exception as exc:  # noqa: BLE001 - 单个仓库不支持就跳过
+            skipped.append(host)
+            errors.append(str(exc))
+
+    return {"online": False, "items": [], "total": 0, "page": page, "page_size": page_size,
+            "source": "", "hosts": [], "mirror_hosts": hosts, "skipped": skipped, "has_more": False,
+            "error": "；".join(dict.fromkeys(errors))[:320] or "已勾选的镜像仓库都不支持列出镜像目录"}
+
+
 def _official_search(query: str, page: int = 1, page_size: int = 25, timeout: float = 4.0) -> dict:
     url = f"{HUB_API}/search/repositories/?" + urllib.parse.urlencode(
         {"query": query, "page": page, "page_size": page_size})

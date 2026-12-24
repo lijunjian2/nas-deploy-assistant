@@ -66,6 +66,7 @@ from dockerhub_store import (
     build_image_spec,
     hub_catalog,
     install_hub_image,
+    mirror_catalog,
     mirror_status,
     render_hub_compose,
     resolve_image,
@@ -421,13 +422,14 @@ HTML = r"""<!doctype html>
     </div>
   </div>
   <div class="store-tools">
-    <input type="text" class="search" id="hubSearch" placeholder="筛选官方镜像，或输入镜像名（如 nginx:1.27、linuxserver/plex）后点「读取镜像」">
+    <input type="text" class="search" id="hubSearch" placeholder="在镜像目录中筛选，或输入镜像名（如 nginx:1.27、linuxserver/plex）后点「读取镜像」">
     <select id="hubCategory"></select>
     <button type="button" class="btn btn-ghost btn-sm" id="hubResolveBtn">读取镜像</button>
     <button type="button" class="btn btn-ghost btn-sm" id="hubOnlineBtn">搜索全部镜像</button>
+    <button type="button" class="btn btn-ghost btn-sm" id="mirrorToggleBtn">镜像仓库设置</button>
     <button type="button" class="btn btn-ghost btn-sm" id="hubGoDeployBtn">查看部署日志</button>
   </div>
-  <div class="mirror-box" id="mirrorBox">
+  <div class="mirror-box" id="mirrorBox" hidden>
     <div class="mirror-head">
       <span class="mirror-title">国内镜像仓库地址</span>
       <span class="hint" id="mirrorSummary">正在探测国内镜像仓库（读取镜像标签与清单）…</span>
@@ -2028,6 +2030,7 @@ const Hub = {
   items: [], selected: null, detail: null, resolveSeq: 0,
   mirrors: null, mirrorItems: [], preferredMirror: '',
   enabledSet: false, enabledList: [], search: null,
+  dir: null, dirLoading: false, _initSel: '', _userPicked: false,
 
   mirrorHosts() { return (this.mirrorItems || []).map(m => m.host); },
 
@@ -2150,6 +2153,7 @@ const Hub = {
       if (this.preferredMirror && !this.enabledList.includes(this.preferredMirror)) this.preferredMirror = '';
       if (this.mirrors) { this.mirrors.enabled_set = true; this.mirrors.enabled_hosts = this.enabledList; }
       this.renderMirrors();
+      this.loadCatalog(false, true);
       const n = this.enabledList.length;
       if (n) setStatus(`已勾选 ${n} 个国内镜像仓库：${this.enabledList.join('、')}；读取标签与在线搜索全部镜像将使用已勾选的仓库`, 'ok');
       else setStatus('已取消勾选全部镜像仓库：将无法通过镜像站读取标签与搜索镜像，请至少勾选一个可用仓库', 'warn');
@@ -2184,9 +2188,85 @@ const Hub = {
       return;
     }
     this.render();
-    if (this.items.length) this.select(this.items[0].id);
+    if (this.items.length) { this._initSel = this.items[0].id; this.select(this.items[0].id); }
     this.loadMirrors(false);
     HubAuth.refresh();
+    this.loadCatalog(false);
+  },
+
+  dirList() {
+    const list = (this.dir && this.dir.items) ? this.dir.items.slice() : [];
+    if (this.selected && !list.some(x => x.id === this.selected)) {
+      const sel = this.items.find(x => x.id === this.selected);
+      if (sel) list.unshift(sel);
+    }
+    return list;
+  },
+
+  async loadCatalog(more, quiet) {
+    if (this.dirLoading) return;
+    const page = (more && this.dir) ? this.dir.page + 1 : 1;
+    this.dirLoading = true;
+    const moreBtn = more ? $('hubDirMoreBtn') : null;
+    if (moreBtn) { moreBtn.disabled = true; moreBtn.textContent = `正在加载第 ${page} 页…`; }
+    if (!quiet) setStatus(more ? `正在加载镜像目录第 ${page} 页…` : '正在读取已勾选国内镜像仓库的镜像目录…', 'running');
+    try {
+      const r = await pywebview.api.hub_catalog_page(page);
+      if (!r || r.online === false) {
+        const err = (r && r.error) || '未知错误';
+        if (!more) { this.dir = null; this.render(); }
+        if (!quiet) setStatus('镜像目录加载失败：' + err + '；仍可使用内置精选镜像，或输入镜像名点「读取镜像」', 'warn');
+        return;
+      }
+      const incoming = (r.items || []).map(it => {
+        it.ports = it.ports || []; it.port = it.port || 0; it.volumes = it.volumes || [];
+        it.env = it.env || { TZ: 'Asia/Shanghai' }; it.highlights = it.highlights || []; it.readiness = it.readiness || 'tcp';
+        return it;
+      });
+      for (const it of incoming) {
+        const idx = this.items.findIndex(x => x.id === it.id);
+        if (idx >= 0) { if (!this.items[idx].builtin) Object.assign(this.items[idx], it); }
+        else this.items.push(it);
+      }
+      if (!more || !this.dir) {
+        this.dir = { items: [], total: 0, page: 1, source: '', hosts: [], mirrorHosts: [], skipped: [], hasMore: true, hint: '' };
+      }
+      const seen = new Set(this.dir.items.map(x => x.id));
+      for (const it of incoming) {
+        const ref = this.items.find(x => x.id === it.id) || it;
+        if (!seen.has(ref.id)) { this.dir.items.push(ref); seen.add(ref.id); }
+      }
+      this.dir.page = page;
+      this.dir.total = Number(r.total || 0);
+      this.dir.source = r.source || '';
+      this.dir.hosts = r.hosts || [];
+      this.dir.mirrorHosts = r.mirror_hosts || [];
+      this.dir.skipped = r.skipped || [];
+      this.dir.hasMore = r.source === 'catalog' ? !!r.has_more : true;
+      this.dir.hint = r.hint || '';
+      if (!more && !this._userPicked && this._initSel && this.selected === this._initSel && this.dir.items.length) {
+        this._initSel = '';
+        this.select(this.dir.items[0].id);
+      } else {
+        this.render();
+      }
+      if (!quiet) {
+        const d = this.dir;
+        setStatus(`镜像目录已加载：来自已勾选镜像仓库 ${(d.hosts || []).join('、') || '-'}，共 ${d.total || '若干'} 个镜像，已显示 ${d.items.length} 个（第 ${page} 页）`, 'ok');
+      }
+    } catch (e) {
+      setStatus('镜像目录加载异常：' + String(e), 'err');
+    } finally {
+      this.dirLoading = false;
+      const b = $('hubDirMoreBtn'); if (b) b.disabled = false;
+    }
+  },
+
+  loadMoreDir() {
+    if (!this.dir) return;
+    if (this.dir.total && this.dir.items.length >= this.dir.total) { setStatus('已显示镜像目录中的全部镜像', 'ok'); return; }
+    if (!this.dir.total && !this.dir.hasMore) { setStatus('已显示镜像目录中的全部镜像', 'ok'); return; }
+    return this.loadCatalog(true);
   },
 
   render() {
@@ -2195,10 +2275,13 @@ const Hub = {
     const cat = $('hubCategory').value;
     const more = $('hubMoreBar');
     const searching = !!(this.search && q === this.search.query.toLowerCase() && cat === '全部');
+    const diring = !searching && !q && cat === '全部' && !!(this.dir && this.dir.items.length);
     let list;
     if (searching) {
       const s = this.search;
       list = s.items.map(it => this.items.find(x => x.id === it.id) || it);
+    } else if (diring) {
+      list = this.dirList();
     } else {
       list = this.items.filter(a => {
         if (cat !== '全部' && a.category !== cat) return false;
@@ -2218,12 +2301,27 @@ const Hub = {
             <span class="hint">已显示 ${s.items.length} / 共 ${s.total} 个镜像；可继续翻页查看全部，勾选的镜像仓库越多可检索范围越全</span>`;
         }
       }
+    } else if (diring) {
+      const d = this.dir;
+      const hosts = (d.hosts || []).join('、') || '已勾选的国内镜像仓库';
+      const totalText = d.total ? `共 ${d.total} 个镜像` : '镜像数量未统计';
+      const srcName = d.source === 'catalog' ? '镜像仓库 _catalog 清单' : '1ms.run 全量镜像目录';
+      $('hubCount').textContent = `镜像目录：来自已勾选镜像仓库 ${hosts}，${totalText}，已显示 ${d.items.length} 个（第 ${d.page} 页，${srcName}）`;
+      if (more) {
+        const canMore = d.items.length > 0 && (d.total ? d.items.length < d.total : !!d.hasMore);
+        more.hidden = !canMore;
+        if (canMore) {
+          more.innerHTML = `<button type="button" class="btn btn-primary btn-sm" id="hubDirMoreBtn">加载下一页（第 ${d.page + 1} 页）</button>
+            <span class="hint">已显示 ${d.items.length}${d.total ? ' / 共 ' + d.total : ''} 个镜像；展示的是已勾选的 ${(d.hosts || []).length} 个镜像仓库里的镜像目录，点「加载下一页」继续查看全部</span>`;
+        }
+      }
     } else {
       $('hubCount').textContent = `共 ${list.length} 个 Docker Hub 镜像（内置精选 ${this.items.filter(x => x.builtin).length} 个）`;
       if (more) more.hidden = true;
     }
     $('hubList').innerHTML = list.length ? list.map(a => {
-      const isSearch = a.source === 'mirror_search' || a.source === 'search';
+      const tag = (a.source === 'mirror_search' || a.source === 'search') ? '搜索结果'
+        : (a.source === 'mirror_catalog' ? '镜像目录' : '');
       return `<div class="app-card ${this.selected === a.id ? 'active' : ''}" data-hub="${esc(a.id)}">
          <div class="top">
            <span class="title">${esc(a.name)}</span>
@@ -2231,9 +2329,9 @@ const Hub = {
            <span class="stars">${a.pulls ? '↓ ' + fmtPulls(a.pulls) : (a.official ? '官方' : '')}</span>
          </div>
          <div class="desc">${esc(a.tagline || a.intro)}</div>
-         <div class="meta">${esc(a.repo)}:${esc(a.tag || 'latest')}${(a.ports && a.ports.length) ? ' · :' + a.ports[0] : ''}${isSearch ? '<span class="hub-search-tag">搜索结果</span>' : ''}</div>
+         <div class="meta">${esc(a.repo)}:${esc(a.tag || 'latest')}${(a.ports && a.ports.length) ? ' · :' + a.ports[0] : ''}${tag ? `<span class="hub-search-tag">${tag}</span>` : ''}</div>
        </div>`;
-    }).join('') : `<div class="sp-empty">${searching ? '该关键词没有匹配的镜像，可换个关键词或勾选更多镜像仓库后重试' : '没有匹配的镜像；可在上方输入镜像名后点「读取镜像」，或点「搜索全部镜像」检索 Docker Hub 全量镜像'}</div>`;
+    }).join('') : `<div class="sp-empty">${searching ? '该关键词没有匹配的镜像，可换个关键词或勾选更多镜像仓库后重试' : (this.dirLoading ? '正在加载已勾选镜像仓库的镜像目录…' : '没有匹配的镜像；可在上方输入镜像名后点「读取镜像」，或点「搜索全部镜像」检索 Docker Hub 全量镜像')}</div>`;
   },
 
   select(id) {
@@ -2337,6 +2435,18 @@ const Hub = {
         if (info.warnings && info.warnings.length) parts.push('部分实时数据不可用');
         hint.textContent = parts.join('，');
       }
+      // 目录/搜索条目初始没有端口与数据卷：读到实时元数据后回填，点卡片即可直接一键安装
+      const meta = info.meta || {};
+      const mports = (meta.ports || []).filter(p => /^\d+$/.test(String(p))).map(p => Number(p));
+      if (mports.length) {
+        item.ports = mports; item.port = item.port || mports[0];
+        const hp = $('hubHostPort'), cp = $('hubContainerPort');
+        if (hp && cp && !hp.value.trim() && !cp.value.trim()) {
+          hp.value = String(mports[0]); cp.value = String(mports[0]); item.readiness = 'tcp';
+          const rl = $('hubReadinessLabel');
+          if (rl) rl.textContent = '等待 TCP 端口监听';
+        }
+      }
       const volTa = $('hubVolumes');
       if (volTa && !volTa.value.trim()) {
         const vols = this.defaultVolumes(item);
@@ -2429,6 +2539,7 @@ const Hub = {
       else this.items.unshift(base);
       $('hubCategory').value = '全部';
       input.value = '';
+      this._userPicked = true;
       this.selected = id;
       this.render();
       this.openDetail(old || base);
@@ -2522,10 +2633,17 @@ $('hubSearch').addEventListener('keydown', e => { if (e.key === 'Enter') Hub.rea
 $('hubCategory').addEventListener('change', () => Hub.render());
 $('hubList').addEventListener('click', e => {
   const card = e.target.closest('.app-card');
-  if (card) Hub.select(card.dataset.hub);
+  if (card) { Hub._userPicked = true; Hub.select(card.dataset.hub); }
 });
 $('hubMoreBar').addEventListener('click', e => {
   if (e.target.closest('#hubMoreBtn')) Hub.loadMoreSearch();
+  else if (e.target.closest('#hubDirMoreBtn')) Hub.loadMoreDir();
+});
+$('mirrorToggleBtn').addEventListener('click', () => {
+  const box = $('mirrorBox');
+  if (!box) return;
+  box.hidden = !box.hidden;
+  $('mirrorToggleBtn').textContent = box.hidden ? '镜像仓库设置' : '收起镜像仓库设置';
 });
 $('hubLoginBtn').addEventListener('click', () => HubAuth.open());
 $('hubLogoutBtn').addEventListener('click', () => HubAuth.logout());
@@ -3098,6 +3216,14 @@ class Backend:
             return search_hub(query, page=int(page or 1))
         except Exception as exc:
             return {"online": False, "items": [], "error": str(exc), "total": 0}
+
+    def hub_catalog_page(self, page: int = 1) -> dict:
+        """已勾选国内镜像仓库里的镜像目录（分页）：商店列表默认展示这份目录。"""
+        try:
+            return mirror_catalog(page=int(page or 1))
+        except Exception as exc:
+            return {"online": False, "items": [], "error": str(exc), "total": 0, "page": 1,
+                    "hosts": [], "mirror_hosts": [], "skipped": [], "has_more": False}
 
     def hub_set_enabled_mirrors(self, hosts) -> dict:
         try:
