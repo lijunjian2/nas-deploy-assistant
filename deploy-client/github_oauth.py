@@ -24,6 +24,7 @@ import urllib.request
 import webbrowser
 
 import net_accel
+import login_proxy
 
 GITHUB_WEB = "https://github.com"
 GITHUB_API = "https://api.github.com"
@@ -39,7 +40,7 @@ CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{6,80}$")
 # 内置 OAuth App Client ID：发布者按「创建 OAuth App 页面 → 勾选 Enable Device Flow」创建一次后
 # 把 Client ID 填在这里即可随安装包发布，所有用户安装后直接点「登录 GitHub」就能授权，
 # 不需要各自创建 OAuth App。Client ID 不是密钥，可以公开；Device Flow 不使用也不保存 Client Secret。
-DEFAULT_CLIENT_ID = ""
+DEFAULT_CLIENT_ID = "Ov23linbTM9x6J5HXpr1"
 # 界面/文档里的示例占位值：绝不能当作真实 Client ID 提交给 GitHub（否则 GitHub 返回 404）
 PLACEHOLDER_CLIENT_IDS = {"iv1.0123456789abcdef", "iv1.xxxxxxxx", "ov23li..."}
 _UA = "nas-deploy-assistant"
@@ -467,23 +468,56 @@ def oauth_poll(timeout: float = 8.0) -> dict:
     return {"ok": False, "status": "error", "error": msg, **_public_flow(), "user": None}
 
 
-def oauth_open_verify() -> dict:
-    """用系统默认浏览器打开 GitHub 授权页面。"""
+def _verify_url() -> str:
     with _LOCK:
-        url = _FLOW.get("verification_uri") or DEVICE_VERIFY_URL
+        return _FLOW.get("verification_uri") or DEVICE_VERIFY_URL
+
+
+def open_github_page(url: str, prefer_proxy: bool = False) -> dict:
+    """打开 GitHub 页面（授权页 / 创建 OAuth App 页）。
+
+    hosts 被屏蔽（github.com 指向 127.0.0.1）时，系统默认浏览器打不开 GitHub：
+    改用 login_proxy 的本地加速隧道 + 独立配置目录的 Edge/Chrome 窗口打开，绕开 hosts。
+    hosts 未被屏蔽时直接用系统默认浏览器打开（可复用已有登录状态）。
+    """
+    blocked = bool(net_accel.hosts_block_hint("github.com"))
+    if prefer_proxy or blocked:
+        try:
+            res = login_proxy.open_in_proxy_browser(url)
+        except Exception as exc:  # noqa: BLE001 - 加速通道失败时退回默认浏览器
+            res = {"ok": False, "error": str(exc)}
+        if res.get("ok"):
+            return {
+                "ok": True, "url": url, "opened": True, "mode": "proxy",
+                "browser": res.get("browser", ""), "port": res.get("port", 0),
+                "message": "已通过内置加速通道在独立浏览器窗口打开 GitHub 授权页（不受 hosts 屏蔽影响；首次使用需在该窗口登录 GitHub 账号）",
+            }
+        try:
+            opened = bool(webbrowser.open(url))
+        except Exception:  # noqa: BLE001
+            opened = False
+        return {
+            "ok": True, "url": url, "opened": opened, "mode": "default",
+            "proxy_error": res.get("error", ""),
+            "message": f"加速窗口打开失败（{res.get('error') or '未知原因'}），已改用默认浏览器打开；若页面打不开请点「一键解除 hosts 屏蔽」或用手机访问 github.com/login/device",
+        }
     try:
         opened = bool(webbrowser.open(url))
     except Exception:  # noqa: BLE001
         opened = False
-    return {"ok": True, "url": url, "opened": opened}
+    return {
+        "ok": True, "url": url, "opened": opened, "mode": "default",
+        "message": "已在默认浏览器打开 GitHub 授权页",
+    }
 
 
-def oauth_open_create_app() -> dict:
-    try:
-        opened = bool(webbrowser.open(CREATE_APP_URL))
-    except Exception:  # noqa: BLE001
-        opened = False
-    return {"ok": True, "url": CREATE_APP_URL, "opened": opened}
+def oauth_open_verify(prefer_proxy: bool = False) -> dict:
+    """用浏览器打开 GitHub 授权页面（hosts 被屏蔽时自动走内置加速通道）。"""
+    return open_github_page(_verify_url(), prefer_proxy=prefer_proxy)
+
+
+def oauth_open_create_app(prefer_proxy: bool = False) -> dict:
+    return open_github_page(CREATE_APP_URL, prefer_proxy=prefer_proxy)
 
 
 def oauth_cancel() -> dict:

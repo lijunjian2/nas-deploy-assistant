@@ -254,13 +254,17 @@ _DNS_CACHE: dict[str, tuple[float, list[str]]] = {}
 DNS_TTL = 600.0
 DOH_ENDPOINTS = (
     "https://dns.alidns.com/resolve?name={}&type=A",
-    "https://cloudflare-dns.com/dns-query?name={}&type=A",
     "https://doh.pub/dns-query?name={}&type=A",
+    "https://cloudflare-dns.com/dns-query?name={}&type=A",
 )
 
 
 def doh_lookup(name: str, timeout: float = 4.0) -> list[str]:
-    """通过 DoH 查询域名真实 A 记录（只保留公网 IP），失败返回空列表。"""
+    """通过多个 DoH 服务查询域名真实 A 记录（只保留公网 IP，合并去重），失败返回空列表。
+
+    不同 DoH 服务对同一域名会给出不同 CDN/入口 IP；合并多家结果可以避免只拿到一个
+    不可达 IP 导致后续连接反复超时。
+    """
     ips: list[str] = []
     q = urllib.parse.quote(name)
     for tpl in DOH_ENDPOINTS:
@@ -283,8 +287,6 @@ def doh_lookup(name: str, timeout: float = 4.0) -> list[str]:
                 continue
             if addr.version == 4 and addr.is_global and ip not in ips:
                 ips.append(ip)
-        if ips:
-            break
     return ips
 
 
@@ -308,7 +310,11 @@ def resolve_public_ips(host: str, timeout: float = 4.0, force: bool = False) -> 
 
 def pinned_request(method: str, url: str, headers: dict | None = None, body: bytes | None = None,
                    timeout: float = 8.0) -> tuple[int, bytes]:
-    """按 DoH 真实 IP 建立 TLS 连接（SNI 与证书校验仍用原域名），返回 (状态码, 响应体)。"""
+    """按 DoH 真实 IP 建立 TLS 连接（SNI 与证书校验仍用原域名），返回 (状态码, 响应体)。
+
+    GitHub 的真实 IP 会随时间轮换且部分 IP 不可达：首轮按缓存/DoH 结果逐个尝试（每次连接
+    超时不超过 3.5 秒），全部失败时强制刷新 DoH 再试一轮新 IP，避免单个坏 IP 让请求白白超时。
+    """
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     if parts.scheme != "https" or not host:
@@ -316,33 +322,46 @@ def pinned_request(method: str, url: str, headers: dict | None = None, body: byt
     port = parts.port or 443
     ips = resolve_public_ips(host, timeout=min(4.0, timeout))
     if not ips:
+        ips = resolve_public_ips(host, timeout=min(4.0, timeout), force=True)
+    if not ips:
         raise OSError(f"DoH 解析 {host} 失败")
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
     req_headers = {"User-Agent": "nas-deploy-assistant", **(headers or {}), "Host": host, "Connection": "close"}
     last_err: Exception | None = None
-    for ip in ips[:2]:
-        raw = None
-        try:
-            ctx = ssl.create_default_context()
-            raw = socket.create_connection((ip, port), timeout=timeout)
-            sock = ctx.wrap_socket(raw, server_hostname=host)
-            conn = http.client.HTTPSConnection(ip, port, timeout=timeout, context=ctx)
-            conn.sock = sock
-            conn.request(method, path, body=body, headers=req_headers)
-            resp = conn.getresponse()
-            data = resp.read()
-            status = resp.status
-            conn.close()
-            return status, data
-        except Exception as exc:  # noqa: BLE001 - 换下一个 IP
-            last_err = exc
+    tried: set[str] = set()
+    for round_no in range(2):
+        candidates = [ip for ip in ips if ip not in tried][:4]
+        if not candidates:
+            break
+        for ip in candidates:
+            tried.add(ip)
+            raw = None
             try:
-                if raw is not None:
-                    raw.close()
-            except OSError:
-                pass
+                ctx = ssl.create_default_context()
+                connect_timeout = min(max(1.0, timeout), 3.5)
+                raw = socket.create_connection((ip, port), timeout=connect_timeout)
+                raw.settimeout(max(1.0, timeout))
+                sock = ctx.wrap_socket(raw, server_hostname=host)
+                conn = http.client.HTTPSConnection(ip, port, timeout=max(1.0, timeout), context=ctx)
+                conn.sock = sock
+                conn.request(method, path, body=body, headers=req_headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                status = resp.status
+                conn.close()
+                return status, data
+            except Exception as exc:  # noqa: BLE001 - 换下一个 IP / 刷新 DNS 重试
+                last_err = exc
+                try:
+                    if raw is not None:
+                        raw.close()
+                except OSError:
+                    pass
+        if round_no == 0:
+            fresh = resolve_public_ips(host, timeout=min(4.0, timeout), force=True)
+            ips = fresh or ips
     raise last_err or OSError(f"连接 {host} 失败")
 
 

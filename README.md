@@ -28,6 +28,12 @@ GitHub 匿名 REST API 每个 IP 每小时只有 60 次请求，商店同步、�
 2. 浏览器会自动打开 `github.com/login/device`，把弹窗里的一次性授权码粘贴进去并点 Authorize；
 3. 客户端每 2 秒自动轮询，授权成功后保存只读 Token（scope 仅 `read:user`）并显示你的账号，自动重新同步商店。
 
+> **安装包已内置 OAuth App（Client ID `Ov23linbTM9x6J5HXpr1`，Device Flow 已开启）**，安装后直接点「获取授权码」即可，不需要自己创建 OAuth App。
+>
+> **本机 hosts 屏蔽 github.com 时**：系统默认浏览器打不开 GitHub 授权页，客户端会自动启动一个本地 HTTPS 隧道（只放行 GitHub 域名，绑定 `127.0.0.1` 随机端口），并用 Edge/Chrome 的独立配置目录 + `--proxy-server` 打开授权页——不需要修改 hosts、不需要管理员权限；登录 Cookie 保存在缓存目录 `oauth_browser_profile`，下次免重复登录。也可用手机访问 `github.com/login/device` 输入授权码。
+>
+> 若之前一键解除过 hosts 但仍被第三方加速器（如 Steam++/Watt Toolkit 等）重新写回屏蔽条目，以加速窗口方式打开即可，不依赖 hosts。
+
 ### 首次需要准备一次 OAuth App（仅发布者做一次，普通用户无需操作）
 
 GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在 GitHub 网页上创建一次，然后把 Client ID 内置到安装包里：
@@ -39,7 +45,7 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 
 把 Client ID 内置到程序有两种方式（任选其一）：
 
-- 发布前写入 `deploy-client/github_oauth.py` 的 `DEFAULT_CLIENT_ID = ""`，重新执行 `python build_client.py dist` 打包；
+- 发布前写入 `deploy-client/github_oauth.py` 的 `DEFAULT_CLIENT_ID = "Ov23linbTM9x6J5HXpr1"`（当前已写入），重新执行 `python build_client.py dist` 打包；
 - 或运行时设置环境变量 `GITHUB_OAUTH_CLIENT_ID=<Client ID>`。
 
 内置后，所有用户在「登录 GitHub」弹窗里**看不到创建步骤**，直接点「获取授权码」就能完成登录。
@@ -51,6 +57,7 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 ### 其他 GitHub 相关能力
 
 - 一键解除 hosts 屏蔽：本机 hosts 把 `github.com` / `api.github.com` 指向 `127.0.0.1` 时，客户端用 DoH 获取真实 IP 并固定 IP 直连（带 SNI 证书校验）来访问 GitHub；同时提供「一键解除 hosts 屏蔽」按钮（UAC 授权，修改前自动备份 hosts）。
+- 授权页加速窗口（`login_proxy.py`）：本地 CONNECT 隧道只允许 `github.com` / `*.githubassets.com` / `*.githubusercontent.com` / `*.github.io` / `*.githubapp.com`，其它域名返回 403、非 CONNECT 返回 405、只允许 443 端口；解析走 DoH 真实 IP，仅监听 `127.0.0.1` 随机端口。
 - GitHub 商店：内置精选项目 + 公开仓库主题浏览（全部 Docker / Compose / 自托管 / 家庭实验室 / NAS 存储 / Docker 镜像）+ 关键词搜索分页；仓库有 Compose 文件可一键部署，没有 Compose 的也会完整展示项目介绍。
 
 ## 三、Docker Hub 商店（仓库登录 + 镜像目录 + 多选国内镜像仓库 + 全量镜像搜索）
@@ -69,6 +76,7 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── deploy_client.py           # 主程序（pywebview 前端界面 + Backend 接口）
 │   ├── app_store.py               # GitHub 商店：仓库信息 / 同步 / 搜索 / Token
 │   ├── github_oauth.py            # GitHub OAuth Device Flow 登录、hosts 屏蔽检测与解除
+│   ├── login_proxy.py             # 本地 HTTPS 隧道代理（hosts 被屏蔽时打开 GitHub 授权页）
 │   ├── dockerhub_store.py         # Docker Hub 商店：镜像站探测、标签/清单读取、全量搜索
 │   ├── dockerhub_auth.py          # 仓库账号登录与仓库 Token 管理
 │   ├── onepanel_store.py          # 1Panel 应用商店接入
@@ -76,8 +84,8 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── deploy_engine.py           # 部署引擎（生成 compose / 上传 NAS / 启动）
 │   ├── compose_doctor.py          # Compose 校验与 AI 自动修复
 │   ├── build_client.py            # PyInstaller 打包脚本
-│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（175 项）
-│   ├── test_*.py                  # 离线单元测试（133 项，5 项按环境跳过）
+│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（178 项）
+│   ├── test_*.py                  # 离线单元测试（143 项，5 项按环境跳过）
 │   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
 │   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用

@@ -50,16 +50,17 @@ class ClientIdTests(_Base):
         self.assertEqual(g.client_id_source(), "file")
         cleared = g.save_client_id("")
         self.assertTrue(cleared["ok"])
-        self.assertEqual(g.oauth_client_id(), "")
+        # 清除本地配置后回落到安装包内置默认值
+        self.assertEqual(g.oauth_client_id(), g.DEFAULT_CLIENT_ID)
 
     def test_placeholder_client_id_is_rejected_and_ignored(self):
         bad = g.save_client_id("Iv1.0123456789abcdef")
         self.assertFalse(bad["ok"])
         self.assertIn("示例占位值", bad["error"])
-        self.assertEqual(g.oauth_client_id(), "")
+        self.assertEqual(g.oauth_client_id(), g.DEFAULT_CLIENT_ID)
         # 历史遗留的占位值文件：读取时忽略并清理，避免被当成真实 Client ID 提交给 GitHub
         g.client_id_path().write_text("Iv1.0123456789abcdef", encoding="utf-8")
-        self.assertEqual(g.oauth_client_id(), "")
+        self.assertEqual(g.oauth_client_id(), g.DEFAULT_CLIENT_ID)
         self.assertFalse(g.client_id_path().exists())
 
     def test_builtin_default_client_id(self):
@@ -81,8 +82,11 @@ class ClientIdTests(_Base):
             finally:
                 os.environ.pop("GITHUB_OAUTH_CLIENT_ID", None)
         # 默认空值时没有可用的 Client ID
-        self.assertEqual(g.oauth_client_id(), "")
-        self.assertFalse(g.oauth_status()["client_ready"])
+        with mock.patch.object(g, "DEFAULT_CLIENT_ID", ""):
+            self.assertEqual(g.oauth_client_id(), "")
+            self.assertFalse(g.oauth_status()["client_ready"])
+        # 发布用内置 Client ID 已填入且格式合法（安装包零配置登录）
+        self.assertTrue(g.client_id_valid(g.DEFAULT_CLIENT_ID))
 
     def test_env_overrides_file(self):
         g.save_client_id("Iv1.fileclientid0001")
@@ -110,7 +114,8 @@ class DeviceFlowTests(_Base):
         return fake_post
 
     def test_start_requires_client_id(self):
-        res = g.oauth_start("")
+        with mock.patch.object(g, "DEFAULT_CLIENT_ID", ""):
+            res = g.oauth_start("")
         self.assertFalse(res["ok"])
         self.assertTrue(res.get("need_client_id"))
 
@@ -293,6 +298,167 @@ class HostsFilterTests(unittest.TestCase):
         self.assertEqual(twice, once)
         self.assertEqual(removed2, [])
         self.assertGreater(len(removed), 0)
+
+
+class ProxyOpenTests(unittest.TestCase):
+    """hosts 被屏蔽时，授权页改用本地加速隧道 + 独立浏览器窗口打开。"""
+
+    def test_host_allowlist_only_github(self):
+        lp = g.login_proxy
+        for ok in ("github.com", "api.github.com", "github.githubassets.com",
+                   "avatars.githubusercontent.com", "objects.githubusercontent.com",
+                   "my.github.io", "GITHUB.COM.", "uploads.github.com"):
+            self.assertTrue(lp.host_allowed(ok), ok)
+        for bad in ("", "example.com", "github.com.evil.com", "notgithub.com",
+                    "evilgithub.com", "github.com.cn", "127.0.0.1", "docker.1ms.run"):
+            self.assertFalse(lp.host_allowed(bad), bad)
+
+    def test_browser_args_carry_proxy_and_profile(self):
+        args = g.login_proxy.browser_args(51234, r"C:\tmp\profile", "https://github.com/login/device")
+        self.assertIn("--proxy-server=http://127.0.0.1:51234", args)
+        self.assertIn(r"--user-data-dir=C:\tmp\profile", args)
+        self.assertEqual(args[-1], "https://github.com/login/device")
+        self.assertIn("--no-first-run", args)
+
+    def test_blocked_hosts_uses_proxy_browser(self):
+        with mock.patch.object(net_accel, "hosts_block_hint", return_value="blocked"), \
+                mock.patch.object(g.login_proxy, "open_in_proxy_browser",
+                                  return_value={"ok": True, "browser": "msedge.exe", "port": 51234}) as proxy, \
+                mock.patch.object(g.webbrowser, "open") as default_open:
+            res = g.oauth_open_verify()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["mode"], "proxy")
+        self.assertEqual(res["browser"], "msedge.exe")
+        self.assertIn("加速通道", res["message"])
+        proxy.assert_called_once_with(g.DEVICE_VERIFY_URL)
+        default_open.assert_not_called()
+
+    def test_proxy_failure_falls_back_to_default_browser(self):
+        with mock.patch.object(net_accel, "hosts_block_hint", return_value="blocked"), \
+                mock.patch.object(g.login_proxy, "open_in_proxy_browser",
+                                  return_value={"ok": False, "error": "未找到 Edge 或 Chrome 浏览器"}), \
+                mock.patch.object(g.webbrowser, "open", return_value=True) as default_open:
+            res = g.oauth_open_verify()
+        self.assertEqual(res["mode"], "default")
+        self.assertTrue(res["opened"])
+        self.assertIn("加速窗口打开失败", res["message"])
+        default_open.assert_called_once_with(g.DEVICE_VERIFY_URL)
+
+    def test_unblocked_hosts_uses_default_browser(self):
+        with mock.patch.object(net_accel, "hosts_block_hint", return_value=""), \
+                mock.patch.object(g.login_proxy, "open_in_proxy_browser") as proxy, \
+                mock.patch.object(g.webbrowser, "open", return_value=True) as default_open:
+            res = g.oauth_open_verify()
+        self.assertEqual(res["mode"], "default")
+        self.assertIn("默认浏览器", res["message"])
+        proxy.assert_not_called()
+        default_open.assert_called_once_with(g.DEVICE_VERIFY_URL)
+
+    def test_prefer_proxy_forces_proxy_even_when_unblocked(self):
+        with mock.patch.object(net_accel, "hosts_block_hint", return_value=""), \
+                mock.patch.object(g.login_proxy, "open_in_proxy_browser",
+                                  return_value={"ok": True, "browser": "chrome.exe", "port": 1}) as proxy, \
+                mock.patch.object(g.webbrowser, "open") as default_open:
+            res = g.oauth_open_verify(prefer_proxy=True)
+        self.assertEqual(res["mode"], "proxy")
+        proxy.assert_called_once()
+        default_open.assert_not_called()
+
+    def test_open_in_proxy_browser_launches_edge_with_proxy_and_profile(self):
+        lp = g.login_proxy
+        with mock.patch.object(lp, "find_browser", return_value=r"C:\Edge\msedge.exe"), \
+                mock.patch.object(lp, "ensure_proxy", return_value=52345), \
+                mock.patch.object(lp.subprocess, "Popen") as popen:
+            res = lp.open_in_proxy_browser("https://github.com/login/device")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["port"], 52345)
+        self.assertEqual(res["browser"], "msedge.exe")
+        cmd = popen.call_args.args[0]
+        self.assertEqual(cmd[0], r"C:\Edge\msedge.exe")
+        self.assertIn("--proxy-server=http://127.0.0.1:52345", cmd)
+        self.assertTrue(any(a.startswith("--user-data-dir=") and "oauth_browser_profile" in a for a in cmd), cmd)
+        self.assertEqual(cmd[-1], "https://github.com/login/device")
+
+    def test_open_in_proxy_browser_reports_missing_browser_and_proxy(self):
+        lp = g.login_proxy
+        with mock.patch.object(lp, "find_browser", return_value=""), mock.patch.object(lp.subprocess, "Popen") as popen:
+            res = lp.open_in_proxy_browser("https://github.com/login/device")
+        self.assertFalse(res["ok"])
+        self.assertIn("未找到", res["error"])
+        popen.assert_not_called()
+        with mock.patch.object(lp, "find_browser", return_value=r"C:\Edge\msedge.exe"), \
+                mock.patch.object(lp, "ensure_proxy", return_value=0):
+            res2 = lp.open_in_proxy_browser("https://github.com/login/device")
+        self.assertFalse(res2["ok"])
+        self.assertIn("隧道", res2["error"])
+
+    def test_doh_lookup_merges_answers_from_all_providers(self):
+        class FakeResp:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def read(self, n=-1):
+                return self.payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        import json as _json
+
+        payloads = [
+            _json.dumps({"Answer": [{"type": 1, "data": "20.247.166.64"}]}).encode(),
+            _json.dumps({"Answer": [{"type": 1, "data": "20.6.7.17"}, {"type": 1, "data": "20.247.166.64"}]}).encode(),
+            RuntimeError("cloudflare unreachable"),
+        ]
+
+        def fake_urlopen(req, timeout=0):
+            item = payloads.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return FakeResp(item)
+
+        with mock.patch.object(net_accel.urllib.request, "urlopen", side_effect=fake_urlopen):
+            ips = net_accel.doh_lookup("github.com")
+        self.assertEqual(ips, ["20.247.166.64", "20.6.7.17"])
+
+    def test_proxy_dial_skips_unreachable_ip(self):
+        lp = g.login_proxy
+        fake = mock.MagicMock()
+        with mock.patch.object(lp.socket, "create_connection", side_effect=[OSError("timeout"), fake]) as dial:
+            got = lp.ConnectProxy._dial(["10.0.0.1", "20.6.7.17"])
+        self.assertIs(got, fake)
+        self.assertEqual(dial.call_count, 2)
+
+    def test_create_app_page_also_uses_proxy_when_blocked(self):
+        with mock.patch.object(net_accel, "hosts_block_hint", return_value="blocked"), \
+                mock.patch.object(g.login_proxy, "open_in_proxy_browser",
+                                  return_value={"ok": True, "browser": "msedge.exe", "port": 1}) as proxy:
+            res = g.oauth_open_create_app()
+        self.assertEqual(res["mode"], "proxy")
+        proxy.assert_called_once_with(g.CREATE_APP_URL)
+
+    def test_local_proxy_rejects_non_connect_and_foreign_hosts(self):
+        import socket
+
+        proxy = g.login_proxy.ConnectProxy()
+        port = proxy.start()
+        try:
+            def raw_request(payload: bytes) -> str:
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                    s.sendall(payload)
+                    return s.recv(4096).decode("latin1", "replace")
+
+            resp_get = raw_request(b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            self.assertIn("405", resp_get.splitlines()[0])
+            resp_foreign = raw_request(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            self.assertIn("403", resp_foreign.splitlines()[0])
+            resp_port = raw_request(b"CONNECT github.com:80 HTTP/1.1\r\nHost: github.com:80\r\n\r\n")
+            self.assertIn("403", resp_port.splitlines()[0])
+        finally:
+            proxy.stop()
 
 
 class PinnedTransportTests(unittest.TestCase):

@@ -9,6 +9,7 @@ build/
 *.spec
 deploy-client/dist-hub/
 deploy-client/dist-oauth/
+deploy-client/dist-oauth2/
 deploy-client/ui_check_build/
 deploy-client/package_b64.py
 

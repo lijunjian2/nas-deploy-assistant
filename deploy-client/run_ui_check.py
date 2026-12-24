@@ -215,7 +215,7 @@ window.pywebview = { api: {
       client_builtin: window.__oauth.client_id_source === 'builtin',
       hosts_block: window.__oauth.hosts_block, hosts_block_api: window.__oauth.hosts_block_api, flow: window.__oauth.flow};
   },
-  github_oauth_open_create_app: async () => { window.__calls.push({fn:'github_oauth_open_create_app'}); return {ok: true, url: 'https://github.com/settings/applications/new'}; },
+  github_oauth_open_create_app: async (preferProxy) => { window.__calls.push({fn:'github_oauth_open_create_app', preferProxy: !!preferProxy}); return {ok: true, url: 'https://github.com/settings/applications/new', mode: 'proxy', browser: 'msedge.exe', message: '已通过内置加速通道在独立浏览器窗口打开 GitHub 授权页（不受 hosts 屏蔽影响；首次使用需在该窗口登录 GitHub 账号）'}; },
   github_oauth_start: async (cid) => {
     window.__calls.push({fn:'github_oauth_start', cid});
     if (!cid || String(cid).indexOf('.') < 0) return {ok: false, error: 'Client ID 格式不正确：应为 GitHub OAuth App 页面显示的 Client ID'};
@@ -224,7 +224,7 @@ window.pywebview = { api: {
     window.__oauth.pollCount = 0;
     return {ok: true, status: 'pending', user_code: 'ABCD-1234', verification_uri: 'https://github.com/login/device', client_id: cid, expires_in: 900, interval: 5};
   },
-  github_oauth_open_verify: async () => { window.__calls.push({fn:'github_oauth_open_verify'}); return {ok: true, url: 'https://github.com/login/device', opened: true}; },
+  github_oauth_open_verify: async (preferProxy) => { window.__calls.push({fn:'github_oauth_open_verify', preferProxy: !!preferProxy}); return {ok: true, url: 'https://github.com/login/device', opened: true, mode: 'proxy', browser: 'msedge.exe', message: '已通过内置加速通道在独立浏览器窗口打开 GitHub 授权页（不受 hosts 屏蔽影响；首次使用需在该窗口登录 GitHub 账号）'}; },
   github_oauth_poll: async () => {
     window.__calls.push({fn:'github_oauth_poll'});
     window.__oauth.pollCount = (window.__oauth.pollCount || 0) + 1;
@@ -1052,6 +1052,8 @@ assert_js = r"""
   await sleep(160);
   ok('授权弹窗打开并展示 3 步说明', $('ghOauthModal').classList.contains('show') && $('ghOauthModal').innerText.includes('Enable Device Flow'));
   ok('检测到 hosts 屏蔽并显示一键解除按钮', !$('ghOauthBlocked').hidden && !$('ghOauthUnblockBtn').hidden && $('ghOauthBlockedText').textContent.includes('127.0.0.1'), $('ghOauthBlockedText').textContent);
+  ok('hosts 屏蔽提示说明会自动用加速通道打开授权页', $('ghOauthBlockedText').textContent.includes('加速通道') && $('ghOauthBlockedText').textContent.includes('无需改 hosts'), $('ghOauthBlockedText').textContent);
+  ok('hosts 屏蔽时授权页按钮改名为加速窗口', $('ghOauthOpenVerifyBtn').textContent.includes('加速窗口'), $('ghOauthOpenVerifyBtn').textContent);
   click($('ghOauthUnblockBtn'));
   await sleep(160);
   ok('一键解除 hosts 后提示已解除', $('ghOauthBlocked').classList.contains('ok') && $('ghOauthBlockedText').textContent.includes('已解除'), $('ghOauthBlockedText').textContent);
@@ -1067,6 +1069,7 @@ assert_js = r"""
   await sleep(200);
   ok('获取授权码后显示一次性授权码', !$('ghOauthStepCode').hidden && $('ghOauthCode').textContent === 'ABCD-1234', $('ghOauthCode').textContent);
   ok('自动打开 GitHub 授权页面', window.__calls.some(c => c.fn === 'github_oauth_open_verify'));
+  ok('显示加速窗口打开结果提示', $('ghOauthVerifyHint').textContent.includes('内置加速通道') && $('ghOauthVerifyHint').textContent.includes('独立浏览器窗口'), $('ghOauthVerifyHint').textContent);
   ok('开始轮询授权结果', window.__calls.some(c => c.fn === 'github_oauth_poll'));
   click($('ghOauthOpenVerifyBtn'));
   ok('可手动再次打开授权页面', window.__calls.filter(c => c.fn === 'github_oauth_open_verify').length >= 2);

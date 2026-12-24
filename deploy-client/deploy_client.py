@@ -521,7 +521,8 @@ HTML = r"""<!doctype html>
           <button type="button" class="btn btn-primary btn-sm" id="ghOauthOpenVerifyBtn">打开 GitHub 授权页面</button>
         </div>
         <div class="oauth-status" id="ghOauthFlowState">等待获取授权码…</div>
-        <div class="hint">在打开的 GitHub 页面粘贴授权码并点击 Authorize 即可；本窗口会自动查询授权结果，成功后自动完成登录。本机浏览器打不开 GitHub 时，可用手机或其他设备访问 <b>github.com/login/device</b> 输入授权码，同样能完成登录。</div>
+        <div class="hint" id="ghOauthVerifyHint" style="margin:2px 0 6px"></div>
+        <div class="hint">在打开的 GitHub 页面粘贴授权码并点击 Authorize 即可；本窗口会自动查询授权结果，成功后自动完成登录。检测到 hosts 屏蔽时，会自动用内置加速通道在独立浏览器窗口打开授权页（不受 hosts 影响，首次需在该窗口登录 GitHub 账号）；也可用手机或其他设备访问 <b>github.com/login/device</b> 输入授权码，同样能完成登录。</div>
         <div class="actions">
           <button type="button" class="btn btn-ghost btn-sm" id="ghOauthRestartBtn">重新获取授权码</button>
           <button type="button" class="btn btn-ghost btn-sm" id="ghOauthChangeClientBtn">修改 Client ID</button>
@@ -963,8 +964,9 @@ const GhOauth = {
     box.hidden = false;
     box.classList.remove('ok');
     const which = blockedMain ? 'github.com' : 'api.github.com';
-    txt.textContent = '检测到本机 hosts 把 ' + which + ' 指向 127.0.0.1（第三方屏蔽列表），浏览器将无法打开 GitHub 授权页、客户端也无法直连 GitHub。'
-      + '点击右侧按钮可自动注释掉 GitHub 相关屏蔽条目（会弹出系统管理员 UAC 确认，修改前自动备份 hosts）。';
+    txt.textContent = '检测到本机 hosts 把 ' + which + ' 指向 127.0.0.1（第三方屏蔽列表）：系统默认浏览器打不开 GitHub 授权页。'
+      + '点「获取授权码」后会自动用内置加速通道在独立浏览器窗口打开授权页（不受 hosts 影响，无需改 hosts）。'
+      + '也可点右侧按钮注释掉 GitHub 相关屏蔽条目恢复默认浏览器访问（会弹出系统管理员 UAC 确认，修改前自动备份 hosts）。';
     $('ghOauthUnblockBtn').hidden = false;
   },
   async refresh() {
@@ -980,6 +982,7 @@ const GhOauth = {
     $('ghOauthModal').setAttribute('aria-hidden', 'false');
     $('ghOauthClientHint').textContent = '';
     $('ghOauthUnblockState').textContent = '';
+    $('ghOauthVerifyHint').textContent = '';
     $('ghOauthFlowState').className = 'oauth-status';
     await this.refresh();
     const st = this.status || {};
@@ -994,6 +997,7 @@ const GhOauth = {
       $('ghOauthBuiltinNote').textContent = '已内置 GitHub OAuth App（Client ID：' + st.client_id + '），直接点「获取授权码」即可登录，无需创建应用。';
     }
     $('ghOauthStartBtn').textContent = st.client_id ? '获取授权码' : '保存并获取授权码';
+    $('ghOauthOpenVerifyBtn').textContent = st.hosts_block ? '用加速窗口打开 GitHub 授权页' : '打开 GitHub 授权页面';
     if (st.client_id) $('ghOauthClientHint').textContent = '已保存 Client ID：' + st.client_id + '（' + (srcLabel[st.client_id_source] || '来自本地配置') + '），可直接点击「获取授权码」。';
     if (st.mode === 'oauth' && st.user && st.user.login) {
       $('ghOauthClientHint').textContent = '当前已登录 GitHub：' + st.user.login + '；重新授权会覆盖当前登录。';
@@ -1029,12 +1033,13 @@ const GhOauth = {
       const r = await pywebview.api.github_oauth_start(cid);
       if (r && r.ok && r.status === 'pending') {
         $('ghOauthCode').textContent = r.user_code || '';
+        $('ghOauthVerifyHint').textContent = '';
         this.setFlowState('等待在 GitHub 授权页输入授权码并确认…');
         $('ghOauthClientInput').value = r.client_id || cid;
         this.step('code');
         this.opened = false;
         this.startPoll();
-        this.openVerify(true);
+        this.openVerify(true, !!(this.status && this.status.hosts_block));
       } else {
         hint.style.color = '#b91c1c';
         hint.textContent = (r && (r.error || r.message)) || '获取授权码失败';
@@ -1048,10 +1053,24 @@ const GhOauth = {
       btn.textContent = '获取授权码';
     }
   },
-  async openVerify(auto) {
+  async openVerify(auto, preferProxy) {
+    const hint = $('ghOauthVerifyHint');
     try {
-      const r = await pywebview.api.github_oauth_open_verify();
-      if (!auto || (r && r.ok)) this.opened = true;
+      const r = await pywebview.api.github_oauth_open_verify(!!preferProxy);
+      if (r && hint) {
+        if (r.mode === 'proxy' && r.opened !== false) {
+          hint.style.color = '#166534';
+          hint.textContent = r.message || '已通过内置加速通道在独立浏览器窗口打开 GitHub 授权页（不受 hosts 屏蔽影响）';
+          this.opened = true;
+        } else if (r.opened === false) {
+          hint.style.color = '#b45309';
+          hint.textContent = '浏览器未能自动打开，请手动复制地址 ' + (r.url || 'https://github.com/login/device') + ' 打开，或用手机访问 github.com/login/device 输入上方授权码';
+        } else {
+          hint.style.color = '';
+          hint.textContent = r.message || '已在浏览器打开 GitHub 授权页';
+          if (!auto || r.ok) this.opened = true;
+        }
+      }
     } catch (e) { /* 打开浏览器失败不影响授权码展示 */ }
   },
   startPoll() {
@@ -2838,7 +2857,7 @@ $('ghOauthStartBtn').addEventListener('click', () => GhOauth.start());
 $('ghOauthRestartBtn').addEventListener('click', () => GhOauth.start());
 $('ghOauthChangeClientBtn').addEventListener('click', () => { GhOauth.stopPoll(); $('ghOauthModal').classList.remove('show'); $('ghOauthModal').setAttribute('aria-hidden', 'true'); GhOauth.open(); });
 $('ghOauthCreateAppBtn').addEventListener('click', () => pywebview.api.github_oauth_open_create_app());
-$('ghOauthOpenVerifyBtn').addEventListener('click', () => GhOauth.openVerify(false));
+$('ghOauthOpenVerifyBtn').addEventListener('click', () => GhOauth.openVerify(false, !!(GhOauth.status && GhOauth.status.hosts_block)));
 $('ghOauthUnblockBtn').addEventListener('click', () => GhOauth.unblock());
 $('ghOauthCopyCodeBtn').addEventListener('click', () => copyText($('ghOauthCode').textContent || '', '授权码'));
 $('ghOauthClientInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); GhOauth.start(); } });
@@ -3014,15 +3033,15 @@ class Backend:
         except Exception as exc:
             return {"ok": False, "status": "error", "error": str(exc)}
 
-    def github_oauth_open_verify(self) -> dict:
+    def github_oauth_open_verify(self, prefer_proxy: bool = False) -> dict:
         try:
-            return oauth_open_verify()
+            return oauth_open_verify(bool(prefer_proxy))
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def github_oauth_open_create_app(self) -> dict:
+    def github_oauth_open_create_app(self, prefer_proxy: bool = False) -> dict:
         try:
-            return oauth_open_create_app()
+            return oauth_open_create_app(bool(prefer_proxy))
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
