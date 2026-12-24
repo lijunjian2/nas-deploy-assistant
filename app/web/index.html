@@ -1,0 +1,1260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NAS 文件整理工具 · 标准化版</title>
+<style>
+  :root {
+    --bg: #f4f6fa;
+    --surface: #ffffff;
+    --surface-soft: #f8fafc;
+    --line: #e2e8f0;
+    --line-strong: #cbd5e1;
+    --text: #0f172a;
+    --text-soft: #475569;
+    --text-muted: #64748b;
+    --brand: #2563eb;
+    --brand-soft: #eff6ff;
+    --brand-hover: #1d4ed8;
+    --ok: #059669;
+    --ok-soft: #ecfdf5;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --violet: #7c3aed;
+    --violet-soft: #f5f3ff;
+    --radius: 12px;
+    --radius-sm: 8px;
+    --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 4px 14px rgba(15, 23, 42, .04);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  [hidden] { display: none !important; }
+
+  /* ---------- 布局 ---------- */
+  .app-header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    padding: 18px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand-icon {
+    width: 40px; height: 40px; border-radius: 11px; flex: none;
+    background: linear-gradient(135deg, #2563eb, #4f46e5);
+    color: #fff; display: grid; place-items: center;
+    font-size: 20px; font-weight: 700;
+  }
+  .brand h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
+  .brand p { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+  .header-badges { display: flex; gap: 8px; flex-wrap: wrap; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 999px; font-size: 12px;
+    background: var(--surface-soft); border: 1px solid var(--line); color: var(--text-soft);
+  }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .badge .dot.busy { background: var(--warn); }
+  .badge .dot.err { background: var(--danger); }
+
+  .app-main { max-width: 1360px; margin: 0 auto; padding: 20px 28px 48px; }
+
+  .tabs {
+    display: flex; gap: 6px; margin-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .tab {
+    border: 0; background: transparent; color: var(--text-muted);
+    padding: 11px 20px; font-size: 15px; font-weight: 600;
+    border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0;
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  .tab:hover { background: var(--surface); color: var(--text); }
+  .tab.active { color: var(--brand); border-bottom-color: var(--brand); background: var(--surface); }
+  .tab .tab-num {
+    font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+    background: var(--brand-soft); color: var(--brand);
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .card-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+  }
+  .card-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+  .card-head .hint { margin: 3px 0 0; font-size: 12px; color: var(--text-muted); }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 14px 18px;
+    align-items: end;
+  }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field > label { font-size: 12px; font-weight: 600; color: var(--text-soft); }
+  .field .control { display: flex; gap: 8px; align-items: center; }
+  .field .control > input, .field .control > select { flex: 1; min-width: 0; }
+  input[type="text"], input[type="number"], select {
+    padding: 9px 11px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: var(--text); font-size: 13px; outline: none;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus {
+    border-color: var(--brand); box-shadow: 0 0 0 3px rgba(37, 99, 235, .12);
+  }
+  input[type="checkbox"] { accent-color: var(--brand); width: 15px; height: 15px; margin: 0; }
+  .preset-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .checks { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; padding-top: 4px; }
+  .checks label { display: inline-flex; gap: 7px; align-items: center; font-size: 13px; color: var(--text-soft); cursor: pointer; }
+
+  .btn {
+    padding: 9px 16px; border: 1px solid transparent; border-radius: var(--radius-sm);
+    font-size: 13px; font-weight: 600; white-space: nowrap;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .btn-primary { background: var(--brand); color: #fff; }
+  .btn-primary:hover:not(:disabled) { background: var(--brand-hover); }
+  .btn-secondary { background: var(--surface-soft); color: var(--text); border-color: var(--line-strong); }
+  .btn-secondary:hover:not(:disabled) { background: #eef2f7; }
+  .btn-danger { background: var(--danger); color: #fff; }
+  .btn-danger:hover:not(:disabled) { background: #b91c1c; }
+  .btn-ghost { background: transparent; color: var(--text-soft); border-color: var(--line); }
+  .btn-ghost:hover:not(:disabled) { background: var(--surface-soft); }
+  .btn-sm { padding: 6px 11px; font-size: 12px; }
+
+  .action-bar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line);
+  }
+  .action-note { font-size: 12px; color: var(--text-muted); }
+
+  .notice {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 10px 13px; border-radius: var(--radius-sm);
+    font-size: 12px; line-height: 1.6; margin-bottom: 14px;
+  }
+  .notice.info { background: var(--brand-soft); color: #1e40af; border: 1px solid #dbeafe; }
+  .notice.warn { background: var(--warn-soft); color: #92400e; border: 1px solid #fde68a; }
+  .notice .ico { font-size: 14px; flex: none; }
+
+  .stat-grid { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+  .stat {
+    background: var(--surface-soft); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 16px; min-width: 116px;
+  }
+  .stat .n { font-size: 21px; font-weight: 700; line-height: 1.3; }
+  .stat .t { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+  .result-slot { margin-top: 12px; }
+  .result { padding: 11px 14px; border-radius: var(--radius-sm); font-size: 13px; }
+  .result.ok { background: var(--ok-soft); color: #065f46; border: 1px solid #a7f3d0; }
+  .result.err { background: var(--danger-soft); color: #991b1b; border: 1px solid #fecaca; }
+  .result.warn { background: var(--warn-soft); color: #92400e; border: 1px solid #fde68a; }
+
+  .toolbar {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line);
+  }
+  .toolbar .spacer { flex: 1; }
+  .seg-group { display: inline-flex; gap: 4px; background: var(--surface-soft); padding: 3px; border-radius: var(--radius-sm); border: 1px solid var(--line); }
+  .seg {
+    border: 0; background: transparent; color: var(--text-soft);
+    padding: 5px 11px; border-radius: 6px; font-size: 12px; font-weight: 600;
+  }
+  .seg.active { background: var(--brand); color: #fff; }
+  .meta { font-size: 12px; color: var(--text-muted); }
+
+  .table-scroll { overflow: auto; max-height: 520px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--surface-soft); color: var(--text-soft); font-weight: 600; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: #fafcff; }
+  td.old { color: var(--text-soft); word-break: break-all; }
+  td.new { color: var(--ok); word-break: break-all; }
+  td.dir { color: var(--text-muted); font-size: 12px; word-break: break-all; }
+
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .tag.ready { background: var(--ok-soft); color: var(--ok); }
+  .tag.skip { background: #f1f5f9; color: var(--text-muted); }
+  .tag.conflict { background: var(--danger-soft); color: var(--danger); }
+  .tag.exact { background: var(--brand-soft); color: var(--brand); }
+  .tag.near { background: #fef3c7; color: #b45309; }
+  .tag.suspect { background: var(--danger-soft); color: var(--danger); }
+
+  .pager { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .pager input[type="number"] { width: 64px; padding: 5px 8px; }
+
+  .dup-group { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; overflow: hidden; }
+  .dup-head {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 10px 14px; background: var(--surface-soft); cursor: pointer;
+  }
+  .dup-head:hover { background: #f1f5f9; }
+  .dup-head .title { font-weight: 600; flex: 1; min-width: 160px; }
+  .dup-head .sz { font-size: 12px; color: var(--text-soft); white-space: nowrap; }
+  .dup-file { display: flex; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--line); align-items: flex-start; }
+  .dup-file.keep { background: #f0fdf6; }
+  .dup-file.selected { background: #f8fafc; }
+  .dup-file .chk { margin-top: 3px; }
+  .dup-file .fname { flex: 1; min-width: 0; word-break: break-all; font-size: 13px; }
+  .dup-file .fname .subline { margin-top: 3px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .dup-file .sz { color: var(--text-muted); white-space: nowrap; font-size: 12px; }
+  .suspect-note { font-size: 12px; color: var(--danger); }
+
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, .45);
+    display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px;
+  }
+  .modal {
+    background: var(--surface); border-radius: 14px; width: 600px; max-width: 100%;
+    max-height: 76vh; display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 20px 60px rgba(15, 23, 42, .2);
+  }
+  .modal-head { display: flex; gap: 10px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .modal-head #pickerCrumb { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .modal-body { overflow: auto; padding: 8px 0; flex: 1; }
+  .dir-row { display: flex; gap: 10px; align-items: center; padding: 9px 16px; }
+  .dir-row:hover { background: var(--surface-soft); }
+  .dir-name { flex: 1; cursor: pointer; word-break: break-all; }
+  .dir-rel { color: var(--text-muted); font-size: 12px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .modal-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .modal-foot input { flex: 1; min-width: 180px; }
+
+  .toast-host { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 80; }
+  .toast {
+    background: var(--text); color: #fff; padding: 10px 15px; border-radius: 9px;
+    font-size: 13px; box-shadow: 0 8px 26px rgba(15, 23, 42, .25); max-width: 420px;
+  }
+  .toast.err { background: var(--danger); }
+  .toast.ok { background: var(--ok); }
+
+  .empty { padding: 28px 16px; text-align: center; color: var(--text-muted); font-size: 13px; }
+
+  @media (max-width: 760px) {
+    .app-header, .app-main { padding-left: 14px; padding-right: 14px; }
+    .card { padding: 14px; }
+    .stat { min-width: 96px; padding: 8px 12px; }
+    .dir-rel { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="app-header">
+  <div class="brand">
+    <div class="brand-icon" aria-hidden="true">整</div>
+    <div>
+      <h1>NAS 文件整理工具</h1>
+      <p>本地离线运行 · 执行前自动备份数据库 · 预览确认后操作 · 支持一键回滚</p>
+    </div>
+  </div>
+  <div class="header-badges">
+    <span class="badge"><span class="dot" id="statusDot"></span><span id="statusText">就绪</span></span>
+    <span class="badge">安全模式：副本默认不勾选</span>
+  </div>
+</header>
+
+<main class="app-main">
+  <nav class="tabs" role="tablist">
+    <button class="tab active" id="tab-rename" role="tab" type="button" data-tab="rename">去编号前缀 <span class="tab-num" id="r-tabNum" hidden>0</span></button>
+    <button class="tab" id="tab-dedup" role="tab" type="button" data-tab="dedup">重复文件清理 <span class="tab-num" id="d-tabNum" hidden>0</span></button>
+  </nav>
+
+  <!-- ========== 去编号前缀 ========== -->
+  <section id="pane-rename" role="tabpanel">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>扫描与执行</h2>
+          <p class="hint">按数据根的相对路径指定目录，多个目录用逗号分隔；扫描只读取，不修改磁盘</p>
+        </div>
+      </div>
+      <div class="notice info">
+        <span class="ico">i</span>
+        <span>扫描结果仅列出「待改名」项会进入执行清单；「冲突」「跳过」项不会改动。执行前会依据勾选的同步选项自动备份数据库。</span>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="r-root">工作目录（相对数据根，可多个，逗号分隔）</label>
+          <div class="control">
+            <input type="text" id="r-root" value="music" placeholder="music, 短剧/某目录">
+            <button type="button" class="btn btn-secondary browse-btn" data-target="r-root">选择目录</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="r-sub">子目录（可选）</label>
+          <input type="text" id="r-sub" placeholder="例如：歌曲/抖音快手【DJ----热歌】">
+        </div>
+        <div class="field">
+          <label for="r-exts">工作文件类型（留空 = 音频 + 歌词）</label>
+          <div class="control">
+            <input type="text" id="r-exts" placeholder="mp3, flac, wav, mp4, pdf">
+          </div>
+        </div>
+      </div>
+      <div class="form-grid" style="margin-top:12px">
+        <div class="field">
+          <label>工作文件类型预设</label>
+          <div class="preset-btns" id="r-presets"></div>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="r-lrc" checked> 同步同名 .lrc 歌词</label>
+          <label><input type="checkbox" id="r-syncdb" checked> 同步极音乐数据库（执行前自动备份）</label>
+        </div>
+      </div>
+      <div class="action-bar">
+        <button type="button" class="btn btn-primary" id="r-scanBtn">扫描预览</button>
+        <button type="button" class="btn btn-danger" id="r-execBtn" disabled>执行改名</button>
+        <span class="action-note" id="r-actionNote">请先扫描预览</span>
+      </div>
+      <div class="stat-grid" id="r-stats"></div>
+      <div class="result-slot" id="r-result"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>改名预览清单</h2>
+          <p class="hint">每页 100 条，可按文件名或备注筛选</p>
+        </div>
+        <input type="text" id="r-search" placeholder="搜索原文件名 / 新文件名 / 备注" style="min-width:260px">
+      </div>
+      <div class="toolbar">
+        <div class="seg-group" id="r-filters">
+          <button type="button" class="seg active" data-filter="all">全部</button>
+          <button type="button" class="seg" data-filter="ready">待改名</button>
+          <button type="button" class="seg" data-filter="skip">跳过</button>
+          <button type="button" class="seg" data-filter="conflict">冲突</button>
+        </div>
+        <span class="spacer"></span>
+        <span class="meta" id="r-countInfo">共 0 条</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>#</th><th>原文件名</th><th>新文件名</th><th>所在目录</th><th>状态</th><th>备注</th></tr></thead>
+          <tbody id="r-rows"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button type="button" class="btn btn-secondary btn-sm" id="r-prev">上一页</button>
+        <label class="meta">第 <input type="number" id="r-pageInput" min="1" value="1"> / <span id="r-pageTotal">1</span> 页</label>
+        <button type="button" class="btn btn-secondary btn-sm" id="r-next">下一页</button>
+        <span class="meta" id="r-pageInfo"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 重复文件清理 ========== -->
+  <section id="pane-dedup" role="tabpanel" hidden>
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>重复文件扫描</h2>
+          <p class="hint">精确重复按文件内容哈希判定；音乐近重复按同歌名 + 歌手 + 时长判定</p>
+        </div>
+      </div>
+      <div class="notice warn">
+        <span class="ico">!</span>
+        <span>安全模式已开启：扫描后不会自动勾选任何副本，请逐组核对后再勾选。近重复组若标题差异明显会标记为「疑似误判」，建议保持不勾选。</span>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="d-root">工作目录（相对数据根，可多个，逗号分隔）</label>
+          <div class="control">
+            <input type="text" id="d-root" value="music" placeholder="music, 4k电影, 短剧">
+            <button type="button" class="btn btn-secondary browse-btn" data-target="d-root">选择目录</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="d-minsize">最小文件大小（MB）</label>
+          <input type="number" id="d-minsize" value="0.5" min="0" step="0.1">
+        </div>
+        <div class="field">
+          <label for="d-exts">工作文件类型（留空 = 全部类型，默认排除图片/歌词/字幕/日志）</label>
+          <div class="control">
+            <input type="text" id="d-exts" placeholder="mp3, flac, mp4, mkv">
+          </div>
+        </div>
+      </div>
+      <div class="form-grid" style="margin-top:12px">
+        <div class="field">
+          <label>工作文件类型预设</label>
+          <div class="preset-btns" id="d-presets"></div>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="d-near" checked> 含音乐近重复</label>
+          <label><input type="checkbox" id="d-syncdb" checked> 同步标记数据库记录</label>
+          <label><input type="checkbox" id="d-images"> 包含图片 / 封面文件</label>
+        </div>
+      </div>
+      <div class="action-bar">
+        <button type="button" class="btn btn-primary" id="d-scanBtn">扫描重复</button>
+        <button type="button" class="btn btn-danger" id="d-execBtn" disabled>隔离所选副本</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="d-selectAll">全选副本</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="d-selectNone">全不选</button>
+        <span class="action-note">副本移入「备份/dup-quarantine-日期/」，不物理删除，可回滚</span>
+      </div>
+      <div class="stat-grid" id="d-stats"></div>
+      <div class="result-slot" id="d-result"></div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <div class="seg-group" id="d-filters">
+          <button type="button" class="seg active" data-kind="all">全部组</button>
+          <button type="button" class="seg" data-kind="exact">精确相同</button>
+          <button type="button" class="seg" data-kind="near">音乐近重复</button>
+          <button type="button" class="seg" data-kind="suspect">疑似误判</button>
+        </div>
+        <span class="spacer"></span>
+        <label class="meta"><input type="checkbox" id="d-onlySelected"> 仅看已勾选</label>
+        <span class="meta" id="d-selInfo">已勾选 0 个副本</span>
+      </div>
+      <div id="d-groups"></div>
+    </div>
+  </section>
+
+  <!-- ========== 历史会话 ========== -->
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>历史会话（可回滚）</h2>
+        <p class="hint">回滚会同时还原磁盘文件与数据库记录，请确认目标会话后再操作</p>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" id="s-refreshBtn">刷新列表</button>
+    </div>
+    <div class="table-scroll" style="max-height:320px">
+      <table>
+        <thead><tr><th>会话时间</th><th>类型</th><th>目录</th><th>操作数</th><th>数据库</th><th>操作</th></tr></thead>
+        <tbody id="sessions"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<!-- ========== 目录浏览弹窗 ========== -->
+<div class="modal-mask" id="pickerMask" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="选择目录">
+    <div class="modal-head">
+      <button type="button" class="btn btn-secondary btn-sm" id="pickerBack">返回上级</button>
+      <span id="pickerCrumb" class="meta">数据根</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="pickerClose">关闭</button>
+    </div>
+    <div class="modal-body" id="pickerList"></div>
+    <div class="modal-foot">
+      <input type="text" id="pickerInput" placeholder="输入相对路径，或点击目录名进入">
+      <button type="button" class="btn btn-primary btn-sm" id="pickerAdd">添加当前输入</button>
+      <span class="meta">点「添加」把目录加入输入框，可继续添加多个</span>
+    </div>
+  </div>
+</div>
+
+<div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+/* ============================================================
+ * 常量与通用工具
+ * ============================================================ */
+const CONFIG = Object.freeze({
+  PAGE_SIZE: 100,
+  TIMEOUT_SCAN: 120000,
+  TIMEOUT_DEDUP: 240000,
+  TIMEOUT_DEFAULT: 30000,
+  IMAGE_EXTS: new Set([".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tiff"]),
+  SKIP_EXTS: new Set([".lrc", ".srt", ".ass", ".vtt", ".txt", ".log", ".nfo", ".sfv", ".broken"]),
+});
+
+const $ = id => document.getElementById(id);
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, ch => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[ch]));
+}
+
+function formatSize(bytes) {
+  if (bytes == null || Number.isNaN(Number(bytes))) return "—";
+  const n = Number(bytes);
+  if (n < 1024) return n + " B";
+  if (n < 1024 ** 2) return (n / 1024).toFixed(1) + " KB";
+  if (n < 1024 ** 3) return (n / 1024 ** 2).toFixed(1) + " MB";
+  return (n / 1024 ** 3).toFixed(2) + " GB";
+}
+
+function formatNumber(n) {
+  return Number(n ?? 0).toLocaleString("zh-CN");
+}
+
+function basename(relPath) {
+  return String(relPath ?? "").split("/").pop() || String(relPath ?? "");
+}
+
+function dirname(relPath) {
+  const s = String(relPath ?? "");
+  const idx = s.lastIndexOf("/");
+  return idx > 0 ? s.slice(0, idx) : "";
+}
+
+function extname(relPath) {
+  const name = basename(relPath);
+  const idx = name.lastIndexOf(".");
+  return idx > 0 ? name.slice(idx).toLowerCase() : "";
+}
+
+function nameTokens(relPath) {
+  const text = basename(relPath).toLowerCase();
+  return new Set(text.match(/[\u4e00-\u9fffA-Za-z0-9]/g) || []);
+}
+
+function nameSimilarity(left, right) {
+  const a = nameTokens(left);
+  const b = nameTokens(right);
+  if (!a.size && !b.size) return 1;
+  let same = 0;
+  for (const ch of a) if (b.has(ch)) same++;
+  return same / Math.max(1, a.size + b.size - same);
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
+
+function setBusy(busy, text) {
+  $("statusDot").className = "dot" + (busy ? " busy" : "");
+  $("statusText").textContent = text || (busy ? "处理中" : "就绪");
+}
+
+function toast(message, kind) {
+  const node = document.createElement("div");
+  node.className = "toast" + (kind ? " " + kind : "");
+  node.textContent = message;
+  $("toastHost").appendChild(node);
+  setTimeout(() => node.remove(), 4200);
+}
+
+function setResult(targetId, message, kind) {
+  const box = $(targetId);
+  if (!message) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="result ${escapeHtml(kind || "ok")}">${escapeHtml(message)}</div>`;
+}
+
+function renderStats(targetId, items) {
+  $(targetId).innerHTML = items.map(([label, value, color]) =>
+    `<div class="stat"><div class="n" style="color:${escapeHtml(color || "var(--text)")}">${escapeHtml(value ?? 0)}</div><div class="t">${escapeHtml(label)}</div></div>`
+  ).join("");
+}
+
+function withButton(btn, busyText, task, restore) {
+  if (!btn || btn.disabled) return Promise.resolve(null);
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = busyText;
+  setBusy(true, busyText);
+  return Promise.resolve().then(task).finally(() => {
+    btn.disabled = false;
+    btn.textContent = original;
+    setBusy(false);
+    if (typeof restore === "function") restore();
+  });
+}
+
+/* ============================================================
+ * API 客户端：统一超时、HTTP 状态校验、错误解析
+ * ============================================================ */
+const Api = {
+  async request(path, options = {}) {
+    const { timeout = CONFIG.TIMEOUT_DEFAULT, ...fetchOptions } = options;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const response = await fetch(path, { ...fetchOptions, signal: controller.signal });
+      const text = await response.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (_) { /* 保留空值进入错误分支 */ }
+      if (!response.ok) {
+        const detail = data && data.error ? String(data.error) : "HTTP " + response.status;
+        throw new Error(detail);
+      }
+      if (!data || typeof data !== "object") {
+        throw new Error("服务端返回了非 JSON 响应");
+      }
+      if (data.error) throw new Error(String(data.error));
+      return data;
+    } catch (err) {
+      if (err.name === "AbortError") throw new Error("请求超时，请缩小扫描范围后重试");
+      if (err instanceof TypeError) throw new Error("无法连接服务，请检查网络或容器状态");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+  post(path, body, timeout) {
+    return this.request(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      timeout: timeout || CONFIG.TIMEOUT_DEFAULT,
+    });
+  },
+};
+
+/* ============================================================
+ * 去编号前缀
+ * ============================================================ */
+const RenameView = {
+  entries: [],
+  filtered: [],
+  filter: "all",
+  keyword: "",
+  page: 1,
+
+  getReady() {
+    return this.entries.filter(item => item.status === "ready");
+  },
+
+  applyFilter() {
+    const kw = this.keyword.trim().toLowerCase();
+    this.filtered = this.entries.filter(item => {
+      if (this.filter !== "all" && item.status !== this.filter) return false;
+      if (!kw) return true;
+      return [item.old_name, item.new_name, item.reason]
+        .some(v => String(v ?? "").toLowerCase().includes(kw));
+    });
+    const pages = Math.max(1, Math.ceil(this.filtered.length / CONFIG.PAGE_SIZE));
+    this.page = clamp(this.page, 1, pages);
+    this.render();
+  },
+
+  render() {
+    const pages = Math.max(1, Math.ceil(this.filtered.length / CONFIG.PAGE_SIZE));
+    const start = (this.page - 1) * CONFIG.PAGE_SIZE;
+    const slice = this.filtered.slice(start, start + CONFIG.PAGE_SIZE);
+    $("r-rows").innerHTML = slice.length ? slice.map((item, i) => {
+      const status = item.status === "ready"
+        ? '<span class="tag ready">待改名</span>'
+        : item.status === "conflict"
+          ? '<span class="tag conflict">冲突</span>'
+          : '<span class="tag skip">跳过</span>';
+      return `<tr>
+        <td>${start + i + 1}</td>
+        <td class="old">${escapeHtml(item.old_name)}</td>
+        <td class="new">${item.new_name ? escapeHtml(item.new_name) : "—"}</td>
+        <td class="dir">${escapeHtml(dirname(item.rel_old))}</td>
+        <td>${status}</td>
+        <td class="meta">${escapeHtml(item.reason || "")}</td>
+      </tr>`;
+    }).join("") : '<tr><td colspan="6" class="empty">没有符合条件的条目</td></tr>';
+
+    $("r-pageTotal").textContent = String(pages);
+    $("r-pageInput").value = String(this.page);
+    $("r-pageInput").max = String(pages);
+    $("r-pageInfo").textContent = `显示 ${this.filtered.length ? start + 1 : 0}–${Math.min(start + CONFIG.PAGE_SIZE, this.filtered.length)} 条`;
+    $("r-countInfo").textContent = `共 ${formatNumber(this.filtered.length)} 条`;
+    $("r-prev").disabled = this.page <= 1;
+    $("r-next").disabled = this.page >= pages;
+    const readyCount = this.getReady().length;
+    $("r-execBtn").disabled = readyCount === 0;
+    $("r-actionNote").textContent = readyCount
+      ? `已就绪：${formatNumber(readyCount)} 个文件待改名`
+      : "当前没有待改名的文件";
+    $("r-tabNum").hidden = readyCount === 0;
+    $("r-tabNum").textContent = String(readyCount);
+  },
+
+  async scan() {
+    setResult("r-result", "");
+    const params = new URLSearchParams({
+      root: $("r-root").value.trim(),
+      sub: $("r-sub").value.trim(),
+      exts: $("r-exts").value.trim(),
+      lrc: $("r-lrc").checked ? "1" : "0",
+    });
+    try {
+      const data = await Api.request("/api/scan?" + params, { timeout: CONFIG.TIMEOUT_SCAN });
+      this.entries = Array.isArray(data.entries) ? data.entries : [];
+      const s = data.stats || {};
+      renderStats("r-stats", [
+        ["总文件", formatNumber(s.total), "var(--text)"],
+        ["待改名", formatNumber(s.to_rename), "var(--ok)"],
+        ["跳过", formatNumber(s.skipped), "var(--text-muted)"],
+        ["无库记录", formatNumber(s.no_db), "var(--warn)"],
+        ["歌词跟随", formatNumber(s.lrc), "var(--brand)"],
+      ]);
+      if (!this.entries.length) {
+        setResult("r-result", "扫描完成，但未找到匹配的文件；请检查工作目录与扩展名设置。", "warn");
+      }
+      this.page = 1;
+      this.applyFilter();
+    } catch (err) {
+      this.entries = [];
+      this.filtered = [];
+      $("r-stats").innerHTML = "";
+      setResult("r-result", "扫描失败：" + err.message, "err");
+      toast("扫描失败：" + err.message, "err");
+      this.render();
+    }
+  },
+
+  async execute() {
+    const ready = this.getReady();
+    if (!ready.length) return;
+    const syncDb = $("r-syncdb").checked;
+    const confirmText = `将改名 ${formatNumber(ready.length)} 个文件${syncDb ? "，并同步极音乐数据库（执行前自动备份数据库）" : ""}。\n确定继续？`;
+    if (!window.confirm(confirmText)) return;
+    const body = {
+      root: $("r-root").value.trim(),
+      sub: $("r-sub").value.trim(),
+      exts: $("r-exts").value.trim(),
+      lrc: $("r-lrc").checked,
+      sync_db: syncDb,
+      ids: ready.map(item => item.rel_old),
+    };
+    try {
+      const data = await Api.post("/api/execute", body, CONFIG.TIMEOUT_SCAN);
+      const disk = data.disk || {};
+      const db = data.db || {};
+      setResult("r-result",
+        `改名完成：磁盘 ${formatNumber(disk.renamed)} 个（歌词 ${formatNumber(disk.lrc)}）；` +
+        `数据库更新 ${formatNumber(db.updated)} 条，跳过 ${formatNumber(db.skipped)}` +
+        (db.backup ? "；数据库备份：" + db.backup : "") +
+        (data.session ? "；会话：" + data.session : ""), "ok");
+      toast("改名执行完成", "ok");
+      await Promise.all([this.scan(), SessionView.load()]);
+    } catch (err) {
+      setResult("r-result", "执行失败：" + err.message, "err");
+      toast("执行失败：" + err.message, "err");
+    }
+  },
+
+  init() {
+    $("r-scanBtn").addEventListener("click", () => withButton($("r-scanBtn"), "扫描中…", () => this.scan()));
+    $("r-execBtn").addEventListener("click", () => withButton($("r-execBtn"), "执行中…", () => this.execute(), () => this.render()));
+    $("r-filters").addEventListener("click", event => {
+      const btn = event.target.closest("[data-filter]");
+      if (!btn) return;
+      $("r-filters").querySelectorAll(".seg").forEach(el => el.classList.toggle("active", el === btn));
+      this.filter = btn.dataset.filter;
+      this.page = 1;
+      this.applyFilter();
+    });
+    $("r-search").addEventListener("input", event => {
+      this.keyword = event.target.value;
+      this.page = 1;
+      this.applyFilter();
+    });
+    $("r-prev").addEventListener("click", () => {
+      if (this.page > 1) { this.page--; this.render(); }
+    });
+    $("r-next").addEventListener("click", () => {
+      const pages = Math.max(1, Math.ceil(this.filtered.length / CONFIG.PAGE_SIZE));
+      if (this.page < pages) { this.page++; this.render(); }
+    });
+    $("r-pageInput").addEventListener("change", event => {
+      const pages = Math.max(1, Math.ceil(this.filtered.length / CONFIG.PAGE_SIZE));
+      this.page = clamp(parseInt(event.target.value, 10) || 1, 1, pages);
+      this.render();
+    });
+  },
+};
+
+/* ============================================================
+ * 重复文件清理
+ * ============================================================ */
+const DedupView = {
+  rawGroups: [],
+  groups: [],
+  selected: new Set(),
+  collapsed: new Set(),
+  kindFilter: "all",
+  onlySelected: false,
+
+  isExcluded(rel) {
+    const ext = extname(rel);
+    if (CONFIG.IMAGE_EXTS.has(ext)) return true;
+    if (CONFIG.SKIP_EXTS.has(ext)) return true;
+    return false;
+  },
+
+  /** 规范化后端分组：按路径去重、过滤图片/歌词、重算体积、标记疑似误判 */
+  normalize(rawGroups, includeImages) {
+    const seen = new Map();
+    const result = [];
+    for (const group of rawGroups || []) {
+      if (!group || !group.keep || !Array.isArray(group.duplicates)) continue;
+      const keep = group.keep;
+      if (!includeImages && this.isExcluded(keep.rel)) continue;
+      const keptDups = [];
+      for (const dup of group.duplicates) {
+        if (!dup || !dup.path) continue;
+        if (seen.has(dup.path)) continue;
+        if (!includeImages && this.isExcluded(dup.rel)) continue;
+        seen.set(dup.path, true);
+        const similarity = group.kind === "near" ? nameSimilarity(keep.rel, dup.rel) : 1;
+        keptDups.push({ ...dup, similarity, suspect: group.kind === "near" && similarity < 0.45 });
+      }
+      if (!keptDups.length) continue;
+      result.push({
+        ...group,
+        duplicates: keptDups,
+        wasted: keptDups.reduce((sum, dup) => sum + (Number(dup.size) || 0), 0),
+        suspectCount: keptDups.filter(dup => dup.suspect).length,
+      });
+    }
+    return result;
+  },
+
+  visibleGroups() {
+    return this.groups.filter(group => {
+      if (this.kindFilter === "exact" && group.kind !== "exact") return false;
+      if (this.kindFilter === "near" && group.kind !== "near") return false;
+      if (this.kindFilter === "suspect" && !(group.kind === "near" && group.suspectCount > 0)) return false;
+      if (this.onlySelected && !group.duplicates.some(dup => this.selected.has(dup.path))) return false;
+      return true;
+    });
+  },
+
+  updateSelectionInfo() {
+    let count = 0;
+    let bytes = 0;
+    let suspect = 0;
+    for (const group of this.groups) {
+      for (const dup of group.duplicates) {
+        if (!this.selected.has(dup.path)) continue;
+        count++;
+        bytes += Number(dup.size) || 0;
+        if (dup.suspect) suspect++;
+      }
+    }
+    $("d-selInfo").textContent = `已勾选 ${formatNumber(count)} 个副本（${formatSize(bytes)}）` +
+      (suspect ? `；其中疑似误判 ${formatNumber(suspect)} 个` : "");
+    $("d-execBtn").disabled = count === 0;
+    $("d-tabNum").hidden = count === 0;
+    $("d-tabNum").textContent = String(count);
+    return { count, bytes, suspect };
+  },
+
+  render() {
+    const list = this.visibleGroups();
+    if (!this.groups.length) {
+      $("d-groups").innerHTML = '<div class="empty">尚未扫描或没有发现可清理的重复文件</div>';
+      this.updateSelectionInfo();
+      return;
+    }
+    if (!list.length) {
+      $("d-groups").innerHTML = '<div class="empty">当前筛选条件下没有重复组</div>';
+      this.updateSelectionInfo();
+      return;
+    }
+    $("d-groups").innerHTML = list.map((group, index) => {
+      const kindTag = group.kind === "exact"
+        ? '<span class="tag exact">精确相同</span>'
+        : '<span class="tag near">音乐近重复</span>';
+      const suspectTag = group.suspectCount
+        ? `<span class="tag suspect">疑似误判 ${group.suspectCount}</span>` : "";
+      const isCollapsed = this.collapsed.has(group.keep.path);
+      const rows = group.duplicates.map((dup, dupIndex) => {
+        const checked = this.selected.has(dup.path) ? "checked" : "";
+        const pathKey = escapeHtml(dup.path);
+        const dbTag = dup.has_db ? '<span class="tag skip">数据库有记录</span>' : "";
+        const dupTag = dup.suspect ? '<span class="tag suspect">标题差异大</span>' : "";
+        return `<div class="dup-file ${this.selected.has(dup.path) ? "selected" : ""}">
+          <input type="checkbox" class="dup-chk" data-path="${pathKey}" ${checked} aria-label="选择副本 ${escapeHtml(dup.rel)}">
+          <div class="fname">
+            <div>${escapeHtml(dup.rel)}</div>
+            <div class="subline">${dbTag}${dupTag}${dup.suspect ? '<span class="suspect-note">可能与保留文件并非同一首歌，建议不要勾选</span>' : ""}</div>
+          </div>
+          <div class="sz">${formatSize(dup.size)}</div>
+        </div>`;
+      }).join("");
+      return `<div class="dup-group" data-keep="${escapeHtml(group.keep.path)}">
+        <div class="dup-head" data-toggle-group="${escapeHtml(group.keep.path)}" role="button" tabindex="0">
+          ${kindTag}${suspectTag}
+          <span class="title">组 ${index + 1} · 保留 1 份 / 副本 ${group.duplicates.length}</span>
+          <span class="sz">可释放 ${formatSize(group.wasted)} · ${isCollapsed ? "展开" : "收起"}</span>
+        </div>
+        <div class="dup-body" ${isCollapsed ? "hidden" : ""}>
+          <div class="dup-file keep">
+            <div class="chk" aria-hidden="true">✓</div>
+            <div class="fname"><div>保留：${escapeHtml(group.keep.rel)}</div></div>
+            <div class="sz">${formatSize(group.keep.size)}</div>
+          </div>
+          ${rows}
+        </div>
+      </div>`;
+    }).join("");
+    this.updateSelectionInfo();
+  },
+
+  async scan() {
+    setResult("d-result", "");
+    const params = new URLSearchParams({
+      root: $("d-root").value.trim(),
+      exts: $("d-exts").value.trim(),
+      min_size: $("d-minsize").value,
+      near: $("d-near").checked ? "1" : "0",
+    });
+    try {
+      const data = await Api.request("/api/dedup/scan?" + params, { timeout: CONFIG.TIMEOUT_DEDUP });
+      this.rawGroups = Array.isArray(data.groups) ? data.groups : [];
+      this.groups = this.normalize(this.rawGroups, $("d-images").checked);
+      this.selected.clear();
+      this.collapsed.clear();
+      const s = data.stats || {};
+      const suspectTotal = this.groups.reduce((sum, g) => sum + g.suspectCount, 0);
+      renderStats("d-stats", [
+        ["已扫描", formatNumber(s.scanned), "var(--text)"],
+        ["重复组", formatNumber(this.groups.length), "var(--brand)"],
+        ["可清理副本", formatNumber(this.groups.reduce((sum, g) => sum + g.duplicates.length, 0)), "var(--danger)"],
+        ["可释放", formatSize(this.groups.reduce((sum, g) => sum + g.wasted, 0)), "var(--ok)"],
+        ["疑似误判副本", formatNumber(suspectTotal), "var(--warn)"],
+      ]);
+      setResult("d-result", "扫描完成，已按路径去重并排除图片/歌词等文件。安全模式下未勾选任何副本，请逐组核对。", "warn");
+      this.render();
+    } catch (err) {
+      this.rawGroups = [];
+      this.groups = [];
+      this.selected.clear();
+      $("d-stats").innerHTML = "";
+      setResult("d-result", "扫描失败：" + err.message, "err");
+      toast("扫描失败：" + err.message, "err");
+      this.render();
+    }
+  },
+
+  async execute() {
+    const summary = this.updateSelectionInfo();
+    if (!summary.count) return;
+    const exactCount = this.groups.reduce((sum, g) =>
+      sum + (g.kind === "exact" ? g.duplicates.filter(d => this.selected.has(d.path)).length : 0), 0);
+    const nearCount = summary.count - exactCount;
+    const body = {
+      root: $("d-root").value.trim(),
+      exts: $("d-exts").value.trim(),
+      min_size: parseFloat($("d-minsize").value) || 0,
+      near: $("d-near").checked,
+      sync_db: $("d-syncdb").checked,
+      selected: [...this.selected],
+    };
+    const lines = [
+      `将隔离 ${formatNumber(summary.count)} 个副本（${formatSize(summary.bytes)}）到隔离区，不物理删除。`,
+      `其中：精确相同 ${formatNumber(exactCount)} 个，音乐近重复 ${formatNumber(nearCount)} 个。`,
+    ];
+    if (summary.suspect) lines.push(`注意：包含 ${formatNumber(summary.suspect)} 个「疑似误判」副本，确认内容与保留文件一致后再继续。`);
+    lines.push("确定继续？");
+    if (!window.confirm(lines.join("\n"))) return;
+    try {
+      const data = await Api.post("/api/dedup/execute", body, CONFIG.TIMEOUT_DEDUP);
+      const disk = data.disk || {};
+      const db = data.db || {};
+      setResult("d-result",
+        `隔离完成：已移动 ${formatNumber(disk.moved)} 个副本（${formatSize(disk.wasted)}）；` +
+        `数据库标记 ${formatNumber(db.marked)} 条，无库记录 ${formatNumber(db.no_db)}` +
+        (db.backup ? "；数据库备份：" + db.backup : "") +
+        (data.session ? "；会话：" + data.session : ""), "ok");
+      toast("隔离执行完成", "ok");
+      await Promise.all([this.scan(), SessionView.load()]);
+    } catch (err) {
+      setResult("d-result", "执行失败：" + err.message, "err");
+      toast("执行失败：" + err.message, "err");
+    }
+  },
+
+  init() {
+    $("d-scanBtn").addEventListener("click", () => withButton($("d-scanBtn"), "扫描中…", () => this.scan()));
+    $("d-execBtn").addEventListener("click", () => withButton($("d-execBtn"), "隔离中…", () => this.execute(), () => this.updateSelectionInfo()));
+    $("d-selectAll").addEventListener("click", () => {
+      this.groups.forEach(g => g.duplicates.forEach(d => this.selected.add(d.path)));
+      this.render();
+    });
+    $("d-selectNone").addEventListener("click", () => {
+      this.selected.clear();
+      this.render();
+    });
+    $("d-filters").addEventListener("click", event => {
+      const btn = event.target.closest("[data-kind]");
+      if (!btn) return;
+      $("d-filters").querySelectorAll(".seg").forEach(el => el.classList.toggle("active", el === btn));
+      this.kindFilter = btn.dataset.kind;
+      this.render();
+    });
+    $("d-onlySelected").addEventListener("change", event => {
+      this.onlySelected = event.target.checked;
+      this.render();
+    });
+    $("d-images").addEventListener("change", () => {
+      if (this.rawGroups.length) {
+        this.groups = this.normalize(this.rawGroups, $("d-images").checked);
+        const valid = new Set(this.groups.flatMap(g => g.duplicates.map(d => d.path)));
+        for (const path of [...this.selected]) if (!valid.has(path)) this.selected.delete(path);
+        this.render();
+      }
+    });
+    // 事件委托：路径保存在 data-* 属性中，不再拼进内联 JS 字符串
+    $("d-groups").addEventListener("change", event => {
+      const chk = event.target.closest(".dup-chk");
+      if (!chk) return;
+      const path = chk.dataset.path;
+      if (chk.checked) this.selected.add(path); else this.selected.delete(path);
+      chk.closest(".dup-file").classList.toggle("selected", chk.checked);
+      this.updateSelectionInfo();
+    });
+    $("d-groups").addEventListener("click", event => {
+      const head = event.target.closest("[data-toggle-group]");
+      if (!head) return;
+      const key = head.dataset.toggleGroup;
+      if (this.collapsed.has(key)) this.collapsed.delete(key); else this.collapsed.add(key);
+      this.render();
+    });
+    $("d-groups").addEventListener("keydown", event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const head = event.target.closest("[data-toggle-group]");
+      if (head) { event.preventDefault(); head.click(); }
+    });
+  },
+};
+
+/* ============================================================
+ * 历史会话
+ * ============================================================ */
+/* ============================================================
+ * 工作文件类型预设（去编号前缀 / 重复文件清理共用）
+ * ============================================================ */
+const Presets = {
+  data: {},
+  pairs: [["r-presets", "r-exts"], ["d-presets", "d-exts"]],
+
+  renderAll() {
+    for (const [hostId] of this.pairs) {
+      const host = $(hostId);
+      if (!host) continue;
+      const buttons = Object.keys(this.data).map(name =>
+        `<button type="button" class="btn btn-ghost btn-sm" data-preset="${escapeHtml(name)}">${escapeHtml(name)}</button>`
+      ).join("");
+      host.innerHTML = buttons + '<button type="button" class="btn btn-ghost btn-sm" data-preset="">清空（默认）</button>';
+    }
+  },
+
+  apply(host, targetId, name) {
+    $(targetId).value = name ? (this.data[name] || []).join(", ") : "";
+    host.querySelectorAll("[data-preset]").forEach(el => {
+      const active = el.dataset.preset === name;
+      el.classList.toggle("btn-primary", active);
+      el.classList.toggle("btn-ghost", !active);
+    });
+  },
+
+  async load() {
+    try {
+      const data = await Api.request("/api/presets");
+      this.data = data.presets || {};
+      this.renderAll();
+    } catch (err) {
+      for (const [hostId] of this.pairs) {
+        $(hostId).innerHTML = '<span class="meta">预设加载失败</span>';
+      }
+      toast("文件类型预设加载失败：" + err.message, "err");
+    }
+  },
+
+  init() {
+    for (const [hostId, targetId] of this.pairs) {
+      const host = $(hostId);
+      host.addEventListener("click", event => {
+        const btn = event.target.closest("[data-preset]");
+        if (btn) this.apply(host, targetId, btn.dataset.preset);
+      });
+      $(targetId).addEventListener("input", () => {
+        host.querySelectorAll("[data-preset]").forEach(el => {
+          el.classList.remove("btn-primary");
+          el.classList.add("btn-ghost");
+        });
+      });
+    }
+  },
+};
+
+const SessionView = {
+  async load() {
+    try {
+      const data = await Api.request("/api/sessions");
+      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      $("sessions").innerHTML = sessions.map(s => {
+        const modeTag = s.mode === "dedup"
+          ? '<span class="tag exact">去重</span>'
+          : '<span class="tag ready">改名</span>';
+        const dbStats = s.db_stats || {};
+        const dbText = s.mode === "dedup"
+          ? `标记 ${formatNumber(dbStats.marked)}`
+          : `更新 ${formatNumber(dbStats.updated)} / 跳过 ${formatNumber(dbStats.skipped)}`;
+        return `<tr>
+          <td>${escapeHtml(s.created_on)}</td>
+          <td>${modeTag}</td>
+          <td class="dir">${escapeHtml(s.root || "—")}</td>
+          <td>${formatNumber(s.count)}</td>
+          <td class="meta">${escapeHtml(dbText)}</td>
+          <td><button type="button" class="btn btn-secondary btn-sm rollback-btn" data-session="${escapeHtml(s.id)}">回滚</button></td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="6" class="empty">暂无会话</td></tr>';
+    } catch (err) {
+      $("sessions").innerHTML = `<tr><td colspan="6" class="empty">会话加载失败：${escapeHtml(err.message)}</td></tr>`;
+    }
+  },
+
+  async rollback(sessionId) {
+    if (!window.confirm(`回滚会话 ${sessionId}？磁盘文件与数据库记录将还原。`)) return;
+    try {
+      const data = await Api.post("/api/rollback", { session: sessionId }, CONFIG.TIMEOUT_DEDUP);
+      toast(`回滚完成：还原 ${formatNumber(data.disk?.restored)}，数据库还原 ${formatNumber(data.db?.restored)}`, "ok");
+      await Promise.all([this.load(), RenameView.scan(), DedupView.scan()]);
+    } catch (err) {
+      toast("回滚失败：" + err.message, "err");
+    }
+  },
+
+  init() {
+    $("s-refreshBtn").addEventListener("click", () => this.load());
+    $("sessions").addEventListener("click", event => {
+      const btn = event.target.closest(".rollback-btn");
+      if (btn) this.rollback(btn.dataset.session);
+    });
+  },
+};
+
+/* ============================================================
+ * 目录选择弹窗
+ * ============================================================ */
+const PickerView = {
+  targetId: null,
+  parent: null,
+  current: "",
+
+  async browse(dir) {
+    try {
+      const data = await Api.request("/api/browse?dir=" + encodeURIComponent(dir || ""));
+      this.current = String(data.current || "");
+      const parent = data.parent;
+      this.parent = parent === null || parent === undefined ? null : String(parent);
+      $("pickerCrumb").textContent = this.current ? "数据根 / " + this.current : "数据根";
+      $("pickerInput").value = this.current;
+      $("pickerBack").disabled = this.parent === null;
+      const list = data.dirs || [];
+      $("pickerList").innerHTML = list.length ? list.map(d => `
+        <div class="dir-row">
+          <span class="dir-name" data-dir="${escapeHtml(d.rel)}">📁 ${escapeHtml(d.name)}</span>
+          <span class="dir-rel">${escapeHtml(d.rel)}</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-add="${escapeHtml(d.rel)}">添加</button>
+        </div>`).join("") : '<div class="empty">（无子文件夹）</div>';
+    } catch (err) {
+      $("pickerList").innerHTML = `<div class="empty">目录加载失败：${escapeHtml(err.message)}</div>`;
+      toast("目录加载失败：" + err.message, "err");
+    }
+  },
+
+  addPath(rel) {
+    const clean = String(rel || "").trim().replace(/^,+|,+$/g, "");
+    if (!clean) return;
+    const input = $(this.targetId);
+    const paths = input.value.split(",").map(s => s.trim()).filter(Boolean);
+    if (!paths.includes(clean)) paths.push(clean);
+    input.value = paths.join(", ");
+    toast("已添加目录：" + clean, "ok");
+  },
+
+  open(targetId) {
+    this.targetId = targetId;
+    this.trigger = document.activeElement;
+    const mask = $("pickerMask");
+    mask.hidden = false;
+    mask.setAttribute("aria-hidden", "false");
+    this.browse("");
+    $("pickerClose").focus();
+  },
+
+  close() {
+    const mask = $("pickerMask");
+    mask.hidden = true;
+    mask.setAttribute("aria-hidden", "true");
+    if (this.trigger && typeof this.trigger.focus === "function") this.trigger.focus();
+    this.trigger = null;
+  },
+
+  init() {
+    document.querySelectorAll(".browse-btn").forEach(btn =>
+      btn.addEventListener("click", () => this.open(btn.dataset.target)));
+    $("pickerList").addEventListener("click", event => {
+      const add = event.target.closest("[data-add]");
+      if (add) { this.addPath(add.dataset.add); return; }
+      const dir = event.target.closest("[data-dir]");
+      if (dir) this.browse(dir.dataset.dir);
+    });
+    $("pickerBack").addEventListener("click", () => {
+      this.browse(this.parent === null ? "" : this.parent);
+    });
+    $("pickerCrumb").addEventListener("click", () => {
+      if (this.current) this.browse("");
+    });
+    $("pickerClose").addEventListener("click", () => this.close());
+    $("pickerAdd").addEventListener("click", () => this.addPath($("pickerInput").value));
+    $("pickerMask").addEventListener("click", event => {
+      if (event.target === $("pickerMask")) this.close();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !$("pickerMask").hidden) this.close();
+    });
+  },
+};
+
+/* ============================================================
+ * 入口初始化
+ * ============================================================ */
+function switchTab(name) {
+  for (const tab of ["rename", "dedup"]) {
+    $("tab-" + tab).classList.toggle("active", tab === name);
+    $("pane-" + tab).hidden = tab !== name;
+  }
+}
+
+function init() {
+  document.querySelector(".tabs").addEventListener("click", event => {
+    const btn = event.target.closest("[data-tab]");
+    if (btn) switchTab(btn.dataset.tab);
+  });
+  RenameView.init();
+  DedupView.init();
+  SessionView.init();
+  PickerView.init();
+  Presets.init();
+  Presets.load();
+  SessionView.load();
+}
+
+init();
+</script>
+</body>
+</html>

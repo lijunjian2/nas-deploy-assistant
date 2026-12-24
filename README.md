@@ -1,0 +1,113 @@
+# NAS部署助手
+
+Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电脑上一键把 Docker 项目部署到自己的 NAS（通过 1Panel 面板），
+并内置 **GitHub 商店**、**Docker Hub 商店**、**1Panel 应用商店** 等镜像 / 项目来源。
+
+- 客户端程序：`deploy-client/dist/NAS部署助手.exe`（Windows 64 位，单文件，免安装）
+- 客户端源码：`deploy-client/`（Python 3.13 + pywebview + PyInstaller）
+- NAS 端：`app/`、`Dockerfile`、`compose.yaml`、`deploy-code.txt`（NAS 文件整理工具 / 部署模板）
+
+---
+
+## 一、下载与使用
+
+1. 从本仓库下载 `deploy-client/dist/NAS部署助手.exe`（或在 Releases 页面下载附件），双击运行。
+2. 在「部署」页填写 NAS 地址、1Panel 面板端口与 API 密钥，测试连接。
+3. 在「GitHub 商店 / Docker Hub 商店 / 1Panel 应用商店」选择项目，点「一键部署」即可按 Compose 部署到 NAS。
+
+> 客户端只在本机读写自己的缓存目录 `%USERPROFILE%\.nas-deploy-assistant`，登录凭据仅保存在本机，不上传到任何服务器。
+
+## 二、GitHub 登录与公共仓库访问（如何解决匿名 403 / 每分钟限额）
+
+GitHub 匿名 REST API 每个 IP 每小时只有 60 次请求，商店同步、仓库搜索很快就会返回 `403 rate limit`。
+登录 GitHub 后配额提升到 **5000 次/小时**，并可在公开仓库搜索、项目详情读取时携带你的账号身份。
+
+客户端采用 **OAuth Device Flow**（设备码授权，不需要 Client Secret，也不会接触你的 GitHub 密码）：
+
+1. 商店页顶部点击「登录 GitHub」→ 弹窗内点击「获取授权码」；
+2. 浏览器会自动打开 `github.com/login/device`，把弹窗里的一次性授权码粘贴进去并点 Authorize；
+3. 客户端每 2 秒自动轮询，授权成功后保存只读 Token（scope 仅 `read:user`）并显示你的账号，自动重新同步商店。
+
+### 首次需要准备一次 OAuth App（仅发布者做一次，普通用户无需操作）
+
+GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在 GitHub 网页上创建一次，然后把 Client ID 内置到安装包里：
+
+1. 打开 <https://github.com/settings/applications/new>（Settings → Developer settings → OAuth Apps → New OAuth App）；
+2. Application name 填 `NAS部署助手`；Homepage URL 与 Authorization callback URL 都填 `http://127.0.0.1`；
+3. 勾选 **Enable Device Flow**，点击 **Register application**；
+4. 复制页面上的 **Client ID**（形如 `Iv1.xxxxxxxxxxxxxxxx` 或 `Ov23li…`），它**不是密钥**，可以公开。
+
+把 Client ID 内置到程序有两种方式（任选其一）：
+
+- 发布前写入 `deploy-client/github_oauth.py` 的 `DEFAULT_CLIENT_ID = ""`，重新执行 `python build_client.py dist` 打包；
+- 或运行时设置环境变量 `GITHUB_OAUTH_CLIENT_ID=<Client ID>`。
+
+内置后，所有用户在「登录 GitHub」弹窗里**看不到创建步骤**，直接点「获取授权码」就能完成登录。
+未内置时，弹窗也会给出相同的 3 步创建说明，并把 Client ID 保存到本机配置（仅对当前电脑生效）。
+
+> 说明：`Iv1.0123456789abcdef` 等示例占位值会被程序识别并拒绝，不会提交给 GitHub。
+> 也可以不登录，直接粘贴 GitHub Personal Access Token（scope 至少 `public_repo` 只读亦可）在「访问令牌」栏使用。
+
+### 其他 GitHub 相关能力
+
+- 一键解除 hosts 屏蔽：本机 hosts 把 `github.com` / `api.github.com` 指向 `127.0.0.1` 时，客户端用 DoH 获取真实 IP 并固定 IP 直连（带 SNI 证书校验）来访问 GitHub；同时提供「一键解除 hosts 屏蔽」按钮（UAC 授权，修改前自动备份 hosts）。
+- GitHub 商店：内置精选项目 + 公开仓库主题浏览（全部 Docker / Compose / 自托管 / 家庭实验室 / NAS 存储 / Docker 镜像）+ 关键词搜索分页；仓库有 Compose 文件可一键部署，没有 Compose 的也会完整展示项目介绍。
+
+## 三、Docker Hub 商店（仓库登录 + 多选国内镜像仓库 + 全量镜像搜索）
+
+- **仓库账号登录**（可选）：支持「毫秒镜像账号（docker.1ms.run）」与「Docker Hub 官方账号」两种登录方式，登录后用账号向对应仓库认证服务换取仓库 Token，用于鉴权读取标签与清单（凭据只发给对应仓库的认证接口）。
+- **国内镜像仓库多选**：镜像仓库面板列出所有国内镜像加速站（实测可达 / 可拉取状态），每个可用仓库前有复选框，可多选并保存；「勾选全部可用」「取消全选」一键操作。读取镜像标签与清单只使用已勾选的仓库。
+- **全量镜像分页搜索**：点「搜索全部镜像」后通过 `1ms.run` 全量搜索接口按页检索 Docker Hub 全部镜像，结果区显示「已显示 M / 共 N 个镜像（第 P 页）」，底部「加载下一页」可一直翻到全部结果；Docker Hub 官方接口失败时自动回退到该线路并给出提示。
+- 拉取镜像时可选择镜像加速线路，安装参数、Compose 源码会自动带上镜像站前缀。
+
+## 四、目录结构
+
+```
+.
+├── deploy-client/                 # NAS部署助手 Windows 客户端源码
+│   ├── deploy_client.py           # 主程序（pywebview 前端界面 + Backend 接口）
+│   ├── app_store.py               # GitHub 商店：仓库信息 / 同步 / 搜索 / Token
+│   ├── github_oauth.py            # GitHub OAuth Device Flow 登录、hosts 屏蔽检测与解除
+│   ├── dockerhub_store.py         # Docker Hub 商店：镜像站探测、标签/清单读取、全量搜索
+│   ├── dockerhub_auth.py          # 仓库账号登录与仓库 Token 管理
+│   ├── onepanel_store.py          # 1Panel 应用商店接入
+│   ├── net_accel.py               # 自动加速：测速排序、DoH 解析、固定 IP 直连
+│   ├── deploy_engine.py           # 部署引擎（生成 compose / 上传 NAS / 启动）
+│   ├── compose_doctor.py          # Compose 校验与 AI 自动修复
+│   ├── build_client.py            # PyInstaller 打包脚本
+│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（164 项）
+│   ├── test_*.py                  # 离线单元测试（127 项）
+│   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
+│   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
+├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用
+├── Dockerfile / compose.yaml      # NAS 端容器构建与编排
+└── deploy-code.txt                # 客户端可识别的部署代码示例
+```
+
+## 五、从源码运行与打包
+
+```bat
+cd deploy-client
+pip install pywebview paramiko
+python deploy_client.py            :: 直接运行（需要本机 Python 3.11+）
+python build_client.py dist        :: 重新打包单文件 exe 到 dist/NAS部署助手.exe
+```
+
+## 六、测试
+
+```bat
+cd deploy-client
+set SKIP_GITHUB_LIVE=1
+set SKIP_HUB_LIVE=1
+python -m unittest test_app_store test_accel_ai test_onepanel_store test_dockerhub_store test_github_oauth test_dockerhub_auth test_deploy_engine
+
+python run_ui_check.py             :: 生成前端检查素材 ui_check_build/
+node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 164 项界面断言
+```
+
+## 七、安全说明
+
+- 仓库中不包含任何 Token、密码、Client Secret、NAS API 密钥或日志。
+- GitHub 登录只用 OAuth Device Flow（scope `read:user`），Token 与账号信息保存在本机缓存目录；`oauth_logout` 可随时清除。
+- 镜像站 / Docker Hub 账号密码只保存在本机 `%USERPROFILE%\.nas-deploy-assistant\dockerhub_auth.json`（仅当前用户可读），界面只显示脱敏后的用户名与 Token。
+- `unblock_github_hosts` 修改系统 hosts 前会备份到缓存目录，并且只注释 GitHub 相关回环条目。

@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Build outputs
+deploy-client/build/
+build/
+*.spec
+deploy-client/dist-hub/
+deploy-client/dist-oauth/
+deploy-client/ui_check_build/
+deploy-client/package_b64.py
+
+# Local runtime / secrets
+.env
+*.log
+.DS_Store
+Thumbs.db

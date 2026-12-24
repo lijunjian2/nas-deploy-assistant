@@ -1,0 +1,10 @@
+# NAS部署助手 · 部署代码 v1
+# 复制整段粘贴到「NAS部署助手」的部署代码输入框
+NASTOOL-DEPLOY-V1
+image=nas-file-tool:1.0.0
+container=nas-file-tool
+port=58094
+data_root=/tmp/zfsv3/nvme11/18688850462/data
+app_data=/tmp/zfsv3/nvme11/18688850462/data/renamer-data
+db_host=/zspace/zsrp/sqlite/zmusicv2
+install_dir=/tmp/zfsv3/nvme11/18688850462/data/nas-file-tool-compose

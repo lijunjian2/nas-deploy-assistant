@@ -1,0 +1,20 @@
+services:
+  nas-file-tool:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${TOOL_IMAGE:-nas-file-tool:1.0.0}
+    container_name: ${CONTAINER_NAME:-nas-file-tool}
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-58094}:8000"
+    environment:
+      DATA_ROOT: ${DATA_ROOT:-/data}
+      MUSIC_ROOT: ${MUSIC_ROOT:-/data/music}
+      DB_PATH: ${DB_PATH:-/db/zmusic.sqlite3}
+      DATA_DIR: ${DATA_DIR:-/app/data}
+      PORT: "8000"
+    volumes:
+      - "${DATA_HOST:-/tmp/zfsv3/nvme11/18688850462/data}:/data"
+      - "${APP_DATA_HOST:-/tmp/zfsv3/nvme11/18688850462/data/renamer-data}:/app/data"
+      - "${DB_HOST:-/zspace/zsrp/sqlite/zmusicv2}:/db"
