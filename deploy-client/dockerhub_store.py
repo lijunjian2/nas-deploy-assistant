@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
+import gzip
 import json
+import os
 import re
 import threading
 import time
@@ -1234,6 +1236,311 @@ def mirror_catalog(page: int = 1, page_size: int = 24, timeout: float = 8.0, for
     return {"online": False, "items": [], "total": 0, "page": page, "page_size": page_size,
             "source": "", "hosts": [], "mirror_hosts": hosts, "skipped": skipped, "has_more": False,
             "error": "；".join(dict.fromkeys(errors))[:320] or "镜像目录服务暂时不可用，请稍后重试"}
+
+
+# ---- 全量镜像索引：打开 Docker Hub 商店后，后台自动读取第三方镜像仓库（1ms.run，覆盖 Docker Hub 全量镜像）
+# 的镜像列表到本机索引，界面无需逐个点「加载下一页」即可直接浏览、筛选；索引 24 小时内不重复同步 ----
+#
+# 数据来源与上限（均为实测）：
+# 1. 1ms.run 公开镜像搜索接口按拉取数排序返回全部镜像（含简介、拉取数、Star、更新时间）；
+#    单次查询最多返回前 10000 条（page * page_size 超过 10000 时接口返回「搜索最多支持前 10000 条结果」），
+#    因此索引按 100 页 × 每页 100 条并发读取，取前 10000 个热门镜像；
+# 2. 镜像仓库 `/v2/_catalog` 游标清单受每 IP 每小时 1000 次请求的限流（Ratelimit-Limit: 1000;w=3600，
+#    超限返回 429 + Retry-After: 3600），无法在打开界面时稳定取全，因此不作为默认索引来源；
+# 3. 超出前 10000 条的长尾镜像由搜索框 /「搜索全部镜像」按关键词检索覆盖。
+
+CATALOG_INDEX_FILE = "catalog_index.json.gz"
+CATALOG_INDEX_META_FILE = "catalog_index_meta.json"
+CATALOG_INDEX_TTL = 24 * 3600.0          # 24 小时内不重复同步；过期后先用旧索引并后台刷新
+CATALOG_MAX_RESULTS = 10000              # 1ms.run 镜像搜索接口单次查询上限
+CATALOG_PAGE_SIZE = 100
+CATALOG_SYNC_PAGES = CATALOG_MAX_RESULTS // CATALOG_PAGE_SIZE   # 100 页
+CATALOG_SYNC_WORKERS = 6
+CATALOG_QUERY_PAGE_SIZE = 60
+
+_CATALOG_LOCK = threading.RLock()
+_CATALOG_STATE: dict = {
+    "running": False, "phase": "idle", "loaded": 0, "total": 0, "pages_done": 0,
+    "error": "", "started_at": 0.0, "finished_at": 0.0,
+}
+_CATALOG_INDEX_MEM: dict = {"key": None, "rows": None, "hay": None}
+
+
+def catalog_index_path():
+    return net_accel.cache_dir() / CATALOG_INDEX_FILE
+
+
+def catalog_index_meta_path():
+    return net_accel.cache_dir() / CATALOG_INDEX_META_FILE
+
+
+def _catalog_update(**kw) -> None:
+    with _CATALOG_LOCK:
+        _CATALOG_STATE.update(kw)
+
+
+def _catalog_meta_read() -> dict:
+    try:
+        data = json.loads(catalog_index_meta_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _catalog_read_index():
+    """读取本机全量镜像索引，返回 (rows, hay)。rows 每行为 [名称, 简介, 拉取数, Star, 是否官方, 更新时间]，
+    hay 为对应的小写检索串（名称 + 简介）；没有索引或文件损坏时返回 (None, None)。
+    """
+    path = catalog_index_path()
+    try:
+        st = path.stat()
+    except OSError:
+        return None, None
+    key = (str(path), st.st_mtime, st.st_size)
+    with _CATALOG_LOCK:
+        if _CATALOG_INDEX_MEM.get("key") == key and _CATALOG_INDEX_MEM.get("rows") is not None:
+            return _CATALOG_INDEX_MEM["rows"], _CATALOG_INDEX_MEM.get("hay") or []
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            rows = json.load(fh)
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(rows, list) or not rows:
+        return None, None
+    hay = [(str(r[0]) + "\x00" + str(r[1])).lower() for r in rows]
+    with _CATALOG_LOCK:
+        _CATALOG_INDEX_MEM.update({"key": key, "rows": rows, "hay": hay})
+    return rows, hay
+
+
+def catalog_sync_state() -> dict:
+    """全量镜像索引状态（界面轮询用）：是否就绪、是否在后台同步、进度、更新时间与来源。"""
+    with _CATALOG_LOCK:
+        live = dict(_CATALOG_STATE)
+    meta = _catalog_meta_read()
+    count = int(meta.get("count") or 0)
+    ready = count > 0 and catalog_index_path().exists()
+    running = bool(live.get("running"))
+    updated = float(meta.get("updated_at") or 0.0)
+    total = int(live.get("total") or 0) if running else count
+    loaded = int(live.get("loaded") or 0) if running else count
+    if running:
+        percent = min(99, int(loaded * 100 / total)) if total else 0
+    else:
+        percent = 100 if ready else 0
+    phase = str(live.get("phase") or "idle")
+    if not running and phase == "idle":
+        phase = "done" if ready else "idle"
+    return {
+        "ok": True,
+        "ready": bool(ready),
+        "syncing": running,
+        "phase": phase,
+        "loaded": loaded,
+        "total": total,
+        "pages_done": int(live.get("pages_done") or 0),
+        "pages_total": int(meta.get("pages_total") or 0),
+        "percent": percent,
+        "error": str(live.get("error") or ""),
+        "updated_at": str(meta.get("updated_at_text") or ""),
+        "updated_ts": updated,
+        "stale": bool(ready and (time.time() - updated > CATALOG_INDEX_TTL)),
+        "count": count,
+        "available_total": int(meta.get("available_total") or 0),
+        "missing_pages": int(meta.get("missing_pages") or 0),
+        "hosts": list(meta.get("hosts") or []),
+        "source": "1ms_search_index",
+    }
+
+
+def catalog_sync_start(force: bool = False) -> dict:
+    """开始后台同步全部镜像索引（幂等）。索引 24 小时内已同步且未 force 时立即返回当前状态。"""
+    with _CATALOG_LOCK:
+        if _CATALOG_STATE.get("running"):
+            started = False
+        else:
+            meta = _catalog_meta_read()
+            fresh = (catalog_index_path().exists() and int(meta.get("count") or 0) > 0
+                     and time.time() - float(meta.get("updated_at") or 0.0) <= CATALOG_INDEX_TTL)
+            if fresh and not force:
+                return catalog_sync_state()
+            _CATALOG_STATE.update({"running": True, "phase": "enum", "loaded": 0, "total": 0,
+                                   "pages_done": 0, "error": "", "started_at": time.time(),
+                                   "finished_at": 0.0})
+            started = True
+    if started:
+        threading.Thread(target=_catalog_sync_worker, name="hub-catalog-sync", daemon=True).start()
+    return catalog_sync_state()
+
+
+def _mirror_search_page(page: int = 1, page_size: int = CATALOG_PAGE_SIZE,
+                        timeout: float = 8.0) -> tuple[list[dict], int]:
+    """1ms.run 镜像搜索服务单页（空关键词 = 按拉取数排序的镜像目录），返回 (列表, 总数)。"""
+    url = MIRROR_SEARCH_URL + "?" + urllib.parse.urlencode(
+        {"query": "", "page": int(page), "page_size": int(page_size)})
+    data = _plain_get_json(url, timeout=timeout)
+    if int(data.get("code") or 0) != 0:
+        raise ValueError(str(data.get("message") or data.get("msg") or "镜像搜索服务返回错误"))
+    payload = data.get("data") or {}
+    return payload.get("list") or [], int(payload.get("total") or 0)
+
+
+def _catalog_row_from_search(row: dict) -> list | None:
+    """把 1ms.run 搜索行转成紧凑索引行 [名称, 简介, 拉取数, Star, 是否官方, 更新时间]。"""
+    if not isinstance(row, dict):
+        return None
+    raw_name = str(row.get("repository_name") or row.get("repo_name") or "").strip()
+    if not raw_name:
+        return None
+    display = raw_name[len("library/"):] if raw_name.startswith("library/") else raw_name
+    try:
+        parse_image_ref(display)
+    except DeployError:
+        return None
+    desc = str(row.get("description") or row.get("short_description") or "").strip()
+    pulls_raw = row.get("pull_count")
+    stars_raw = row.get("star_count")
+    updated = str(row.get("last_modified") or row.get("last_updated") or "")[:10]
+    return [
+        display, desc,
+        int(pulls_raw) if str(pulls_raw or "").isdigit() else 0,
+        int(stars_raw) if str(stars_raw or "").isdigit() else 0,
+        1 if row.get("is_official") else 0,
+        updated,
+    ]
+
+
+def _catalog_row_item(row: list) -> dict:
+    """把一行索引记录转成商店条目。"""
+    name = str(row[0] or "")
+    desc = str(row[1] or "")
+    official = bool(row[4])
+    return {
+        "id": "hubs-" + re.sub(r"[^a-z0-9]+", "-", name.lower()),
+        "name": name, "repo": name, "image": name, "tag": "latest",
+        "category": "镜像目录", "port": 0, "ports": [], "volumes": [],
+        "env": {"TZ": "Asia/Shanghai"},
+        "tagline": desc or ("Docker Hub 官方镜像" if official else "Docker Hub 镜像"),
+        "intro": desc or (
+            f"{'Docker Hub 官方镜像' if official else 'Docker Hub 镜像'}，来自第三方镜像仓库全量镜像目录；"
+            "点击后自动读取实时标签、端口与数据卷。"),
+        "highlights": [], "official": official,
+        "pulls": int(row[2] or 0), "stars": int(row[3] or 0), "updated": str(row[5] or ""),
+        "readiness": "tcp", "builtin": False, "source": "mirror_catalog",
+    }
+
+
+def catalog_query(query: str = "", page: int = 1, page_size: int = CATALOG_QUERY_PAGE_SIZE) -> dict:
+    """在本机全量镜像索引里筛选并分页（毫秒级，无网络请求）。
+
+    索引尚未生成时回退到 mirror_catalog 的在线分页目录（返回 index=False），界面照常可用。
+    """
+    page = max(1, int(page or 1))
+    page_size = max(1, min(200, int(page_size or CATALOG_QUERY_PAGE_SIZE)))
+    rows, hay = _catalog_read_index()
+    if not rows:
+        res = mirror_catalog(page, min(50, page_size))
+        res["index"] = False
+        return res
+    q = (query or "").strip()
+    tokens = [t for t in q.lower().split() if t]
+    start = (page - 1) * page_size
+    if tokens:
+        idxs = [i for i, h in enumerate(hay) if all(t in h for t in tokens)]
+        total = len(idxs)
+        chunk = [rows[i] for i in idxs[start:start + page_size]]
+    else:
+        total = len(rows)
+        chunk = rows[start:start + page_size]
+    meta = _catalog_meta_read()
+    hosts = list(meta.get("hosts") or [])
+    return {
+        "online": True, "index": True, "items": [_catalog_row_item(r) for r in chunk],
+        "total": total, "page": page, "page_size": page_size,
+        "has_more": start + len(chunk) < total, "source": "1ms_index", "query": q,
+        "hosts": hosts, "mirror_hosts": hosts, "skipped": [], "error": "",
+        "available_total": int(meta.get("available_total") or 0),
+        "hint": f"本机全量镜像索引：共 {int(meta.get('count') or total)} 个镜像，"
+                f"来源 {('、'.join(hosts) or '1ms.run')}（免登录）",
+    }
+
+
+def _catalog_sync_worker() -> None:
+    """后台自动读取第三方镜像仓库全部镜像列表（前 10000 个热门镜像）并写入本机索引。"""
+    err = ""
+    try:
+        try:
+            first_rows, total = _mirror_search_page(1, CATALOG_PAGE_SIZE, timeout=8.0)
+        except Exception as exc:  # noqa: BLE001
+            raise DeployError(f"无法连接镜像索引服务（1ms.run）：{exc}") from exc
+        total = int(total or 0)
+        pages_total = max(1, min(CATALOG_SYNC_PAGES, (total + CATALOG_PAGE_SIZE - 1) // CATALOG_PAGE_SIZE if total else 1))
+        target = min(total, pages_total * CATALOG_PAGE_SIZE) if total else pages_total * CATALOG_PAGE_SIZE
+        _catalog_update(phase="enum", total=target, loaded=0, pages_done=0)
+        rows_map: dict[str, list] = {}
+        lock = threading.Lock()
+        counters = {"pages": 0, "missing": 0}
+
+        def absorb(lst: list[dict]) -> None:
+            for row in lst:
+                rec = _catalog_row_from_search(row)
+                if rec:
+                    with lock:
+                        rows_map[rec[0]] = rec
+
+        absorb(first_rows)
+        with lock:
+            counters["pages"] = 1
+        _catalog_update(loaded=len(rows_map), pages_done=1)
+
+        if pages_total > 1:
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+            def fetch(page: int):
+                for _ in range(3):
+                    try:
+                        return _mirror_search_page(page, CATALOG_PAGE_SIZE, timeout=8.0)[0]
+                    except Exception:  # noqa: BLE001 - 单页失败重试
+                        time.sleep(0.4)
+                return None
+
+            with ThreadPoolExecutor(max_workers=CATALOG_SYNC_WORKERS) as pool:
+                futures = {pool.submit(fetch, p): p for p in range(2, pages_total + 1)}
+                for fut in as_completed(futures):
+                    lst = fut.result()
+                    absorb(lst or [])
+                    with lock:
+                        counters["pages"] += 1
+                        if lst is None:
+                            counters["missing"] += 1
+                        loaded_now, pages_now = len(rows_map), counters["pages"]
+                    _catalog_update(loaded=loaded_now, pages_done=pages_now)
+        if not rows_map:
+            raise DeployError("镜像索引服务没有返回任何镜像列表")
+        rows = sorted(rows_map.values(), key=lambda r: (-r[2], r[0]))
+        path = catalog_index_path()
+        tmp = path.with_name(path.name + ".tmp")
+        with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+            json.dump(rows, fh, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path)
+        now = time.time()
+        meta = {
+            "updated_at": now,
+            "updated_at_text": time.strftime("%Y-%m-%d %H:%M", time.localtime(now)),
+            "count": len(rows), "hosts": ["1ms.run"], "source": "1ms_search_index",
+            "available_total": total, "pages_total": pages_total,
+            "missing_pages": counters["missing"],
+        }
+        meta_path = catalog_index_meta_path()
+        tmp_meta = meta_path.with_name(meta_path.name + ".tmp")
+        tmp_meta.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_meta, meta_path)
+        _catalog_update(total=len(rows), loaded=len(rows), error="")
+    except Exception as exc:  # noqa: BLE001
+        err = str(exc)
+    finally:
+        _catalog_update(running=False, error=err, finished_at=time.time(),
+                        phase=("done" if not err else "error"))
 
 
 def _official_search(query: str, page: int = 1, page_size: int = 25, timeout: float = 4.0) -> dict:

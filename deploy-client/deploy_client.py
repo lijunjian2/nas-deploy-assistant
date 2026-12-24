@@ -65,6 +65,9 @@ from dockerhub_store import (
     PUBLIC_MIRROR_BASES,
     TAG_MIRRORS,
     build_image_spec,
+    catalog_query,
+    catalog_sync_start,
+    catalog_sync_state,
     hub_catalog,
     install_hub_image,
     mirror_catalog,
@@ -903,11 +906,15 @@ function showTab(name) {
   $('tabStore').hidden = name !== 'store';
   $('tabHub').hidden = name !== 'hub';
 }
-document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', () => showTab(btn.dataset.tab)));
+document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', () => {
+  showTab(btn.dataset.tab);
+  if (btn.dataset.tab === 'hub' && typeof Hub !== 'undefined' && Hub.onOpen) Hub.onOpen();
+}));
 $('goDeployBtn').addEventListener('click', () => showTab('deploy'));
 
 const CATEGORIES = ['全部','影音媒体','下载同步','效率文档','系统运维','网络安全','开发存储'];
 const fmtStars = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n || 0);
+const fmtNum = n => Number(n || 0).toLocaleString('en-US');
 
 const GhToken = {
   apply(r) {
@@ -2119,6 +2126,10 @@ const Hub = {
   mirrors: null, mirrorItems: [], preferredMirror: '',
   enabledSet: false, enabledList: [], search: null,
   dir: null, dirLoading: false, dirError: '', _catReload: false, _initSel: '', _userPicked: false,
+  idx: null, sync: null, _syncTimer: 0, _syncPolling: false, _syncFails: 0, _idxTimer: 0,
+
+  // 全量镜像索引轮询间隔（毫秒）：可用 window.__idxPollMs 覆盖，便于界面自检
+  syncPollMs() { return Number(window.__idxPollMs) || 700; },
 
   // 单次接口的最长等待时间（毫秒）：可用 window.__catTimeoutMs 覆盖，便于界面自检模拟后端无响应
   catTimeout() { return Number(window.__catTimeoutMs) || 18000; },
@@ -2285,6 +2296,190 @@ const Hub = {
     this.loadMirrors(false);
     HubAuth.refresh();
     this.loadCatalog(false);
+    this.startFullSync();
+  },
+
+  // ---- 全部镜像列表自动加载：后台把第三方镜像仓库的全部镜像同步成本机索引 ----
+  applySyncState(st) {
+    if (!st || st.ok === false) return;
+    this.sync = st;
+    this.updateSyncProg();
+  },
+
+  updateSyncProg() {
+    const el = $('hubSyncProg');
+    const st = this.sync;
+    if (!el || !st) return;
+    const inIdx = !!(this.idx && this.idx.ready);
+    let txt = '';
+    if (st.syncing) {
+      const loaded = Number(st.loaded || 0), total = Number(st.total || 0);
+      if (st.phase === 'enrich') {
+        txt = ` · 已枚举全部 ${fmtNum(total)} 个镜像，正在补齐热门镜像的简介与拉取数…`;
+      } else if (st.phase === 'sort') {
+        txt = ` · 已获取全部 ${fmtNum(total)} 个镜像，正在整理索引…`;
+      } else {
+        const pct = st.percent ? `（${st.percent}%）` : '';
+        txt = inIdx
+          ? ` · 正在后台刷新全部镜像索引：已获取 ${fmtNum(loaded)}${total ? ' / ' + fmtNum(total) : ''} 个${pct}`
+          : ` · 正在自动加载全部镜像列表：已获取 ${fmtNum(loaded)}${total ? ' / ' + fmtNum(total) : ''} 个${pct}`;
+      }
+    } else if (st.error && !inIdx) {
+      txt = ` · 自动加载全部镜像列表失败：${st.error}（可继续用「加载下一页」翻页浏览）`;
+    }
+    el.textContent = txt;
+  },
+
+  // 切到 Docker Hub 标签页时调用：索引没就绪/过期且没在同步时补一次自动加载
+  onOpen() {
+    if (this._syncPolling) return;
+    if (this.idx && this.idx.ready && this.sync && !this.sync.stale && !this.sync.syncing) return;
+    this.startFullSync();
+  },
+
+  async startFullSync(force) {
+    if (this._syncPolling) return;
+    let st = null;
+    try { st = await apiCall('hub_catalog_state', 8000); } catch (e) { st = null; }
+    if (st && st.ok !== false) {
+      this.applySyncState(st);
+      if (st.ready && !st.stale && !st.syncing) return this.enterIndex();
+      if (st.ready && st.stale && !(this.idx && this.idx.ready)) this.enterIndex();
+    }
+    let r = null;
+    try { r = await apiCall('hub_catalog_sync', 8000, !!force); }
+    catch (e) {
+      this.sync = { ok: false, ready: false, syncing: false, phase: 'error', error: String((e && e.message) || e) };
+      this.updateSyncProg();
+      return;
+    }
+    if (!r || r.ok === false) {
+      this.sync = r || { ok: false, ready: false, syncing: false, phase: 'error', error: '全量镜像目录服务不可用' };
+      this.updateSyncProg();
+      return;
+    }
+    this.applySyncState(r);
+    if (r.ready && !r.syncing) return this.enterIndex();
+    if (r.syncing) this.pollSync();
+  },
+
+  pollSync() {
+    if (this._syncPolling) return;
+    this._syncPolling = true;
+    this._syncFails = 0;
+    const tick = async () => {
+      let st = null;
+      try { st = await apiCall('hub_catalog_state', 8000); } catch (e) { st = null; }
+      if (!this._syncPolling) return;
+      if (st && st.ok !== false) {
+        this._syncFails = 0;
+        this.applySyncState(st);
+        if (!st.syncing) {
+          this._syncPolling = false;
+          this._syncTimer = 0;
+          if (st.ready) return this.enterIndex();
+          this.updateSyncProg();
+          return;
+        }
+      } else if (++this._syncFails >= 5) {
+        this._syncPolling = false;
+        this._syncTimer = 0;
+        return;
+      }
+      this._syncTimer = setTimeout(tick, this.syncPollMs());
+    };
+    this._syncTimer = setTimeout(tick, this.syncPollMs());
+  },
+
+  // 全量索引就绪：列表切到本机索引（全部镜像，无需再等网络翻页）
+  async enterIndex() {
+    if (!this.sync || !this.sync.ready) return;
+    if (!this.idx) this.idx = { ready: true, query: '', page: 0, items: [], total: 0, hasMore: false, loading: false };
+    else this.idx.ready = true;
+    return this.loadIndexPage(1, true);
+  },
+
+  idxList() {
+    const list = (this.idx && this.idx.items) ? this.idx.items.slice() : [];
+    if (this.selected && !list.some(x => x.id === this.selected)) {
+      const sel = this.items.find(x => x.id === this.selected);
+      if (sel) list.unshift(sel);
+    }
+    return list;
+  },
+
+  async loadIndexPage(page, quiet) {
+    const idx = this.idx;
+    if (!idx || !idx.ready) return;
+    if (idx.loading) { idx._again = page; return; }
+    const q = ($('hubSearch').value || '').trim();
+    const reset = page <= 1 || !idx.page || (idx.query || '') !== q;
+    const target = reset ? 1 : page;
+    idx.loading = true;
+    try {
+      const r = await apiCall('hub_catalog_query', 20000, q, target, 60);
+      if (!r || r.online === false) {
+        idx.error = (r && r.error) || '本机镜像索引暂时不可用';
+        idx.loading = false;
+        if (!quiet) setStatus('加载全部镜像列表失败：' + esc(idx.error), 'warn');
+        return;
+      }
+      if (r.index === false) {
+        // 后端索引不见了（例如缓存目录被清理）：退回在线分页目录，并重新触发自动加载
+        idx.loading = false;
+        this.idx = null;
+        this.sync = null;
+        await this.loadCatalog(false, quiet);
+        this.startFullSync(true);
+        return;
+      }
+      const incoming = (r.items || []).map(it => {
+        it.ports = it.ports || []; it.port = it.port || 0; it.volumes = it.volumes || [];
+        it.env = it.env || { TZ: 'Asia/Shanghai' }; it.highlights = it.highlights || []; it.readiness = it.readiness || 'tcp';
+        return it;
+      });
+      for (const it of incoming) {
+        const i = this.items.findIndex(x => x.id === it.id);
+        if (i >= 0) { if (!this.items[i].builtin) Object.assign(this.items[i], it); }
+        else this.items.push(it);
+      }
+      if (reset) { idx.items = []; idx.page = 1; idx.query = q; }
+      const seen = new Set(idx.items.map(x => x.id));
+      for (const it of incoming) {
+        const ref = this.items.find(x => x.id === it.id) || it;
+        if (!seen.has(ref.id)) { idx.items.push(ref); seen.add(ref.id); }
+      }
+      idx.page = target;
+      idx.total = Number(r.total || 0);
+      idx.hasMore = r.has_more !== undefined ? !!r.has_more : (idx.items.length < idx.total);
+      idx.error = '';
+      idx.loading = false;
+      if (reset && !this._userPicked && this._initSel && this.selected === this._initSel && idx.items.length) {
+        this._initSel = '';
+        this.select(idx.items[0].id);
+      } else {
+        this.render();
+      }
+      if (!quiet) {
+        setStatus(`全部镜像列表：共 ${fmtNum(idx.total)} 个镜像${idx.query ? `（已筛选「${idx.query}」）` : ''}，已显示 ${fmtNum(idx.items.length)} 个（来源本机全量索引，免登录）`, 'ok');
+      }
+    } catch (e) {
+      idx.error = String((e && e.message) || e);
+      if (!quiet) setStatus('加载全部镜像列表失败：' + esc(idx.error), 'warn');
+    } finally {
+      idx.loading = false;
+      if (idx._again) {
+        const next = idx._again;
+        idx._again = 0;
+        this.loadIndexPage(next, true);
+      }
+    }
+  },
+
+  loadMoreIdx() {
+    if (!this.idx) return;
+    if (!this.idx.hasMore) { setStatus('已显示全部镜像', 'ok'); return; }
+    return this.loadIndexPage(this.idx.page + 1);
   },
 
   dirList() {
@@ -2384,10 +2579,13 @@ const Hub = {
     const more = $('hubMoreBar');
     const searching = !!(this.search && q === this.search.query.toLowerCase() && cat === '全部');
     const diring = !searching && !q && cat === '全部' && !!(this.dir && this.dir.items.length);
+    const idxing = !searching && cat === '全部' && !!(this.idx && this.idx.ready);
     let list;
     if (searching) {
       const s = this.search;
       list = s.items.map(it => this.items.find(x => x.id === it.id) || it);
+    } else if (idxing) {
+      list = this.idxList();
     } else if (diring) {
       list = this.dirList();
     } else {
@@ -2409,12 +2607,31 @@ const Hub = {
             <span class="hint">已显示 ${s.items.length} / 共 ${s.total} 个镜像；可继续翻页查看全部结果</span>`;
         }
       }
+    } else if (idxing) {
+      const ix = this.idx;
+      const st = this.sync || {};
+      const hosts = (st.hosts && st.hosts.length) ? st.hosts.join('、') : '第三方镜像仓库';
+      const qq = ix.query || '';
+      const head = qq
+        ? `全部镜像列表（筛选「${qq}」）：共 ${fmtNum(ix.total)} 个匹配镜像`
+        : `全部镜像列表：共 ${fmtNum(ix.total)} 个镜像`;
+      const upd = st.updated_at ? `，索引更新于 ${st.updated_at}` : '';
+      $('hubCount').innerHTML = esc(`${head}，已显示 ${fmtNum(ix.items.length)} 个（来源 ${hosts} 全量索引，免登录${upd}）`) + '<span id="hubSyncProg"></span>';
+      if (more) {
+        const canMore = !!ix.hasMore && ix.items.length > 0;
+        more.hidden = !canMore;
+        if (canMore) {
+          more.innerHTML = `<button type="button" class="btn btn-primary btn-sm" id="hubIdxMoreBtn">加载下一页（第 ${ix.page + 1} 页）</button>
+            <span class="hint">全部 ${fmtNum(ix.total)} 个镜像已自动加载到本机，已显示 ${fmtNum(ix.items.length)} 个；向下滚动会自动显示更多</span>`;
+        }
+      }
+      this.updateSyncProg();
     } else if (diring) {
       const d = this.dir;
       const hosts = (d.hosts || []).join('、') || '1ms.run';
       const totalText = d.total ? `共 ${d.total} 个镜像` : '镜像数量未统计';
       const srcName = d.source === 'catalog' ? '镜像仓库 _catalog 清单' : '1ms.run 全量镜像目录（免登录）';
-      $('hubCount').textContent = `镜像目录：来源 ${hosts}，${totalText}，已显示 ${d.items.length} 个（第 ${d.page} 页，${srcName}）`;
+      $('hubCount').innerHTML = esc(`镜像目录：来源 ${hosts}，${totalText}，已显示 ${d.items.length} 个（第 ${d.page} 页，${srcName}）`) + '<span id="hubSyncProg"></span>';
       if (more) {
         const canMore = d.items.length > 0 && (d.total ? d.items.length < d.total : !!d.hasMore);
         more.hidden = !canMore;
@@ -2423,13 +2640,15 @@ const Hub = {
             <span class="hint">已显示 ${d.items.length}${d.total ? ' / 共 ' + d.total : ''} 个镜像；来源 ${esc(hosts)}，点「加载下一页」继续查看全部镜像</span>`;
         }
       }
+      this.updateSyncProg();
     } else {
       const builtinN = this.items.filter(x => x.builtin).length;
       const allView = !q && cat === '全部';
       const loadingNote = (allView && this.dirLoading) ? '，正在加载全部镜像目录…' : '';
       const errNote = (allView && !this.dirLoading && this.dirError) ? '，全部镜像目录暂不可用（已显示内置精选）' : '';
-      $('hubCount').textContent = `共 ${list.length} 个 Docker Hub 镜像（内置精选 ${builtinN} 个${loadingNote}${errNote}）`;
+      $('hubCount').innerHTML = esc(`共 ${list.length} 个 Docker Hub 镜像（内置精选 ${builtinN} 个${loadingNote}${errNote}）`) + '<span id="hubSyncProg"></span>';
       if (more) more.hidden = true;
+      this.updateSyncProg();
     }
     $('hubList').innerHTML = list.length ? list.map(a => {
       const tag = (a.source === 'mirror_search' || a.source === 'search') ? '搜索结果'
@@ -2443,7 +2662,7 @@ const Hub = {
          <div class="desc">${esc(a.tagline || a.intro)}</div>
          <div class="meta">${esc(a.repo)}:${esc(a.tag || 'latest')}${(a.ports && a.ports.length) ? ' · :' + a.ports[0] : ''}${tag ? `<span class="hub-search-tag">${tag}</span>` : ''}</div>
        </div>`;
-    }).join('') : `<div class="sp-empty">${searching ? '该关键词没有匹配的镜像，可换个关键词重试' : '没有匹配的镜像；可在上方输入镜像名后点「读取镜像」，或点「搜索全部镜像」检索 Docker Hub 全量镜像'}</div>`;
+    }).join('') : `<div class="sp-empty">${searching ? '该关键词没有匹配的镜像，可换个关键词重试' : (idxing ? '没有匹配的镜像，可换个关键词重试；或点「搜索全部镜像」在 Docker Hub 全站检索' : '没有匹配的镜像；可在上方输入镜像名后点「读取镜像」，或点「搜索全部镜像」检索 Docker Hub 全量镜像')}</div>`;
   },
 
   select(id) {
@@ -2739,6 +2958,10 @@ const Hub = {
 
 $('hubSearch').addEventListener('input', () => {
   if (Hub.search && $('hubSearch').value.trim().toLowerCase() !== Hub.search.query.toLowerCase()) Hub.search = null;
+  if (Hub.idx && Hub.idx.ready) {
+    clearTimeout(Hub._idxTimer);
+    Hub._idxTimer = setTimeout(() => Hub.loadIndexPage(1, true), 220);
+  }
   Hub.render();
 });
 $('hubSearch').addEventListener('keydown', e => { if (e.key === 'Enter') Hub.readImage(); });
@@ -2750,7 +2973,20 @@ $('hubList').addEventListener('click', e => {
 $('hubMoreBar').addEventListener('click', e => {
   if (e.target.closest('#hubMoreBtn')) Hub.loadMoreSearch();
   else if (e.target.closest('#hubDirMoreBtn')) Hub.loadMoreDir();
+  else if (e.target.closest('#hubIdxMoreBtn')) Hub.loadMoreIdx();
 });
+
+// 全部镜像列表自动续载：列表滚到底部（「加载下一页」进入可视区）时自动追加下一页
+if (typeof IntersectionObserver !== 'undefined') {
+  const hubMoreSentinel = $('hubMoreBar');
+  const hubMoreObserver = new IntersectionObserver(entries => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      if (Hub.idx && Hub.idx.ready && Hub.idx.hasMore && !Hub.idx.loading && !hubMoreSentinel.hidden) Hub.loadMoreIdx();
+    }
+  }, { rootMargin: '300px' });
+  hubMoreObserver.observe(hubMoreSentinel);
+}
 $('mirrorToggleBtn').addEventListener('click', () => {
   const box = $('mirrorBox');
   if (!box) return;
@@ -3343,12 +3579,36 @@ class Backend:
             return {"online": False, "items": [], "error": str(exc), "total": 0}
 
     def hub_catalog_page(self, page: int = 1) -> dict:
-        """Docker Hub 全部镜像目录（分页，免登录）：商店列表默认展示这份目录。"""
+        """Docker Hub 全部镜像目录（分页，免登录）：全量索引尚未就绪时的首屏目录。"""
         try:
             return mirror_catalog(page=int(page or 1))
         except Exception as exc:
             return {"online": False, "items": [], "error": str(exc), "total": 0, "page": 1,
                     "hosts": [], "mirror_hosts": [], "skipped": [], "has_more": False}
+
+    def hub_catalog_state(self) -> dict:
+        """本机全量镜像索引状态：是否就绪、是否在后台自动同步、进度与更新时间。"""
+        try:
+            return catalog_sync_state()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "ready": False, "syncing": False,
+                    "phase": "error", "loaded": 0, "total": 0, "percent": 0}
+
+    def hub_catalog_sync(self, force: bool = False) -> dict:
+        """启动后台自动加载第三方镜像仓库的全部镜像列表（幂等；24 小时内不重复同步）。"""
+        try:
+            return catalog_sync_start(force=bool(force))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "ready": False, "syncing": False,
+                    "phase": "error", "loaded": 0, "total": 0, "percent": 0}
+
+    def hub_catalog_query(self, query: str = "", page: int = 1, page_size: int = 60) -> dict:
+        """在本机全量镜像索引里筛选并分页（毫秒级）；索引未就绪时回退在线分页目录。"""
+        try:
+            return catalog_query(query or "", int(page or 1), int(page_size or 60))
+        except Exception as exc:
+            return {"online": False, "index": False, "items": [], "error": str(exc), "total": 0,
+                    "page": 1, "has_more": False, "source": "", "hosts": []}
 
     def hub_set_enabled_mirrors(self, hosts) -> dict:
         try:

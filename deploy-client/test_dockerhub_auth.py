@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import tempfile
+import time
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -30,6 +33,9 @@ class _Isolated(unittest.TestCase):
         dh._BAD_MIRRORS.clear()
         dh._BAD_TAG_MIRRORS.clear()
         dh._HUB_API_BAD_UNTIL = 0.0
+        dh._CATALOG_STATE.update({"running": False, "phase": "idle", "loaded": 0, "total": 0,
+                                  "pages_done": 0, "error": "", "started_at": 0.0, "finished_at": 0.0})
+        dh._CATALOG_INDEX_MEM.update({"key": None, "rows": None, "hay": None})
 
     def tearDown(self):
         net_accel.cache_clear()
@@ -523,6 +529,192 @@ class MirrorCatalogTests(_Isolated):
         self.assertEqual(r["skipped"], ["docker.m.daocloud.io"])
         self.assertEqual(r["items"], [])
         self.assertEqual(r["mirror_hosts"][0], "docker.m.daocloud.io")
+
+
+class CatalogIndexTests(_Isolated):
+    """全量镜像索引：打开商店后自动读取第三方镜像仓库全部镜像列表（前 10000 条）成本机索引。"""
+
+    ROWS = {
+        1: [
+            {"repository_name": "library/nginx", "description": "Official Nginx web server", "is_official": True,
+             "pull_count": 20000000000, "star_count": 20000, "last_modified": "2026-12-01T10:00:00+08:00"},
+            {"repository_name": "stakater/reloader", "description": "Reloader controller for Kubernetes",
+             "is_official": False, "pull_count": 24219249637, "star_count": 13,
+             "last_modified": "2024-10-16T21:48:34+08:00"},
+        ],
+        2: [
+            {"repository_name": "alpha/app", "description": "", "is_official": False,
+             "pull_count": 0, "star_count": 0, "last_modified": "2025-01-02T03:04:05+08:00"},
+            {"repository_name": "_bad/name", "description": "非法镜像名", "is_official": False, "pull_count": 5},
+        ],
+        3: [
+            {"repository_name": "library/redis", "description": "Official Redis", "is_official": True,
+             "pull_count": 12000000000, "star_count": 12000, "last_modified": "2026-11-01T00:00:00"},
+            {"repository_name": "zeta/tool", "description": "Zeta tool", "is_official": False, "pull_count": 0},
+        ],
+    }
+    TOTAL = 250
+
+    def setUp(self):
+        super().setUp()
+        self.requests: list[int] = []
+        self.page_size_seen: list[int] = []
+
+    def _fake_mirror_page(self, page=1, page_size=100, timeout=8.0):
+        self.requests.append(page)
+        self.page_size_seen.append(page_size)
+        return list(self.ROWS.get(page, [])), self.TOTAL
+
+    def _wait(self, timeout=10.0):
+        deadline = time.time() + timeout
+        st = dh.catalog_sync_state()
+        while st["syncing"] and time.time() < deadline:
+            time.sleep(0.01)
+            st = dh.catalog_sync_state()
+        return st
+
+    def _sync(self, mirror=None):
+        with mock.patch.object(dh, "_mirror_search_page", side_effect=mirror or self._fake_mirror_page):
+            dh.catalog_sync_start(force=True)
+            return self._wait()
+
+    def test_sync_loads_full_index_sorted_with_metadata(self):
+        st = self._sync()
+        self.assertTrue(st["ready"])
+        self.assertFalse(st["syncing"])
+        self.assertEqual(st["phase"], "done")
+        self.assertEqual(st["count"], 5)                 # "_bad/name" 不是合法镜像名，被过滤
+        self.assertEqual(st["hosts"], ["1ms.run"])
+        self.assertEqual(st["available_total"], 250)
+        self.assertTrue(st["updated_at"])
+        self.assertEqual(st["error"], "")
+        self.assertEqual(st["missing_pages"], 0)
+        # 按每页 100 条取前 3 页（ceil(250/100)）
+        self.assertEqual(sorted(self.requests), [1, 2, 3])
+        self.assertTrue(all(ps == 100 for ps in self.page_size_seen))
+        self.assertTrue(dh.catalog_index_path().exists())
+        self.assertTrue(dh.catalog_index_meta_path().exists())
+        meta = json.loads(dh.catalog_index_meta_path().read_text(encoding="utf-8"))
+        self.assertEqual(meta["count"], 5)
+        self.assertEqual(meta["pages_total"], 3)
+
+        res = dh.catalog_query("", 1, 50)
+        self.assertTrue(res["online"])
+        self.assertTrue(res["index"])
+        self.assertEqual(res["source"], "1ms_index")
+        self.assertEqual(res["total"], 5)
+        self.assertFalse(res["has_more"])
+        self.assertEqual(res["query"], "")
+        repos = [x["repo"] for x in res["items"]]
+        # 按拉取数降序，没有拉取数的按名称升序排在后面
+        self.assertEqual(repos, ["stakater/reloader", "nginx", "redis", "alpha/app", "zeta/tool"])
+        nginx = res["items"][1]
+        self.assertEqual(nginx["name"], "nginx")
+        self.assertTrue(nginx["official"])
+        self.assertEqual(nginx["pulls"], 20000000000)
+        self.assertEqual(nginx["stars"], 20000)
+        self.assertEqual(nginx["updated"], "2026-12-01")
+        self.assertEqual(nginx["tagline"], "Official Nginx web server")
+        self.assertEqual(nginx["source"], "mirror_catalog")
+        self.assertEqual(nginx["category"], "镜像目录")
+        self.assertEqual(nginx["id"], "hubs-nginx")
+        self.assertEqual(res["hosts"], ["1ms.run"])
+        alpha = res["items"][3]
+        self.assertFalse(alpha["official"])
+        self.assertEqual(alpha["pulls"], 0)
+        self.assertEqual(alpha["tagline"], "Docker Hub 镜像")
+        self.assertEqual(alpha["updated"], "2025-01-02")
+
+        meta2 = json.loads(dh.catalog_index_meta_path().read_text(encoding="utf-8"))
+        meta2["updated_at"] = time.time() - 3 * 86400
+        dh.catalog_index_meta_path().write_text(json.dumps(meta2), encoding="utf-8")
+        self.assertTrue(dh.catalog_sync_state()["stale"])
+
+    def test_query_filters_by_name_and_description_and_paginates(self):
+        self._sync()
+        res = dh.catalog_query("nginx", 1, 60)
+        self.assertTrue(res["index"])
+        self.assertEqual(res["total"], 1)
+        self.assertEqual([x["repo"] for x in res["items"]], ["nginx"])
+        self.assertEqual(res["query"], "nginx")
+        # 简介里的关键词也能搜到
+        res = dh.catalog_query("kubernetes", 1, 60)
+        self.assertEqual([x["repo"] for x in res["items"]], ["stakater/reloader"])
+        res = dh.catalog_query("OFFICIAL redis", 1, 60)
+        self.assertEqual([x["repo"] for x in res["items"]], ["redis"])
+        # 多个关键词需同时命中
+        res = dh.catalog_query("nginx kubernetes", 1, 60)
+        self.assertEqual(res["total"], 0)
+        self.assertEqual(res["items"], [])
+        self.assertFalse(res["has_more"])
+        res = dh.catalog_query("zzz-none", 1, 60)
+        self.assertTrue(res["online"])
+        self.assertEqual(res["total"], 0)
+        # 分页：每页 2 个
+        p1 = dh.catalog_query("", 1, 2)
+        p2 = dh.catalog_query("", 2, 2)
+        p3 = dh.catalog_query("", 3, 2)
+        self.assertEqual([x["repo"] for x in p1["items"]], ["stakater/reloader", "nginx"])
+        self.assertEqual([x["repo"] for x in p2["items"]], ["redis", "alpha/app"])
+        self.assertEqual([x["repo"] for x in p3["items"]], ["zeta/tool"])
+        self.assertTrue(p1["has_more"])
+        self.assertTrue(p2["has_more"])
+        self.assertFalse(p3["has_more"])
+
+    def test_sync_not_repeated_when_index_fresh_and_force_refreshes(self):
+        self._sync()
+        with mock.patch.object(dh, "_mirror_search_page", side_effect=AssertionError("索引新鲜时不应重新同步")):
+            again = dh.catalog_sync_start()
+        self.assertFalse(again["syncing"])
+        self.assertTrue(again["ready"])
+        self.assertEqual(again["count"], 5)
+        forced = self._sync()
+        self.assertTrue(forced["ready"])
+        self.assertEqual(forced["count"], 5)
+
+    def test_query_falls_back_to_paged_catalog_without_index(self):
+        with mock.patch.object(dh, "mirror_catalog", return_value={
+                "online": True, "items": [{"id": "hubs-a", "repo": "a"}], "total": 5, "page": 2,
+                "page_size": 24, "has_more": True, "source": "1ms", "hosts": ["1ms.run"]}) as mc:
+            res = dh.catalog_query("x", 2, 24)
+        self.assertFalse(res["index"])
+        self.assertTrue(res["online"])
+        self.assertEqual(res["items"][0]["repo"], "a")
+        mc.assert_called_once_with(2, 24)
+
+    def test_sync_failure_keeps_previous_index_and_reports_error(self):
+        self._sync()
+
+        def boom(page=1, page_size=100, timeout=8.0):
+            raise TimeoutError("index down")
+
+        st = self._sync(mirror=boom)
+        self.assertFalse(st["syncing"])
+        self.assertEqual(st["phase"], "error")
+        self.assertIn("1ms.run", st["error"])
+        self.assertIn("index down", st["error"])
+        self.assertTrue(st["ready"])
+        self.assertEqual(st["count"], 5)
+        res = dh.catalog_query("", 1, 50)
+        self.assertEqual(res["total"], 5)
+
+    def test_sync_keeps_partial_index_when_some_pages_fail(self):
+        calls = {"n": 0}
+
+        def flaky(page=1, page_size=100, timeout=8.0):
+            if page == 2:
+                calls["n"] += 1
+                raise TimeoutError("page 2 down")
+            return list(self.ROWS.get(page, [])), self.TOTAL
+
+        st = self._sync(mirror=flaky)
+        self.assertTrue(st["ready"])
+        self.assertEqual(st["error"], "")
+        self.assertEqual(st["missing_pages"], 1)
+        self.assertEqual(st["count"], 4)                 # 第 2 页缺失：nginx、reloader、redis、zeta/tool
+        self.assertEqual(calls["n"], 3)                  # 每页最多重试 3 次
+        repos = [x["repo"] for x in dh.catalog_query("", 1, 50)["items"]]
+        self.assertEqual(repos, ["stakater/reloader", "nginx", "redis", "zeta/tool"])
 
 
 if __name__ == "__main__":

@@ -21,3 +21,4 @@ deploy-client/package_b64.py
 .DS_Store
 Thumbs.db
 deploy-client/dist-autotoken/
+deploy-client/dist-fullidx/

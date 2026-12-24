@@ -125,6 +125,10 @@ window.__oauth = {mode: '', user: null, client_id: '', pollCount: 0, flow: {stat
   hosts_block: '检测到本机 hosts 把 github.com 指向 127.0.0.1（屏蔽列表）', hosts_block_api: ''};
 const MIRRORS = __MIRRORS__;
 window.__mirrors = {enabled_set: false, enabled_hosts: (MIRRORS.enabled_hosts || []).slice()};
+window.__idxState = {ok: true, ready: false, syncing: false, stale: false, phase: 'idle', loaded: 0, total: 0,
+  percent: 0, count: 0, updated_at: '', hosts: []};
+window.__idxRows = null;
+window.__idxSyncFail = '';
 window.__hubAuth = {ok: true, configured: false, provider: '', username: '', host: '', has_token: false,
   token_masked: '', token_expires_in: 0, message: '无需登录即可浏览并一键安装全部 Docker Hub 镜像；登录仅用于自动获取仓库 Token（更高拉取配额 / 私有仓库）',
   providers: [{id: 'mirror', name: '毫秒镜像账号（docker.1ms.run）', hint: '用户名填 1ms 账号，密码填用户中心创建的 Docker 密钥'},
@@ -377,6 +381,27 @@ window.pywebview = { api: {
       hosts: ['1ms.run'], mirror_hosts: enabled, skipped: [],
       has_more: (page || 1) < 3, error: '',
       hint: '镜像目录来自公开全量索引 1ms.run（无需登录）：共 7 个镜像，当前第 ' + (page || 1) + ' 页'};
+  },
+  hub_catalog_state: async () => {
+    window.__calls.push({fn:'hub_catalog_state'});
+    return Object.assign({}, window.__idxState);
+  },
+  hub_catalog_sync: async (force) => {
+    window.__calls.push({fn:'hub_catalog_sync', force: !!force});
+    if (window.__idxSyncFail) return {ok: false, error: window.__idxSyncFail, ready: false, syncing: false, phase: 'error'};
+    return Object.assign({}, window.__idxState);
+  },
+  hub_catalog_query: async (q, page, size) => {
+    window.__calls.push({fn:'hub_catalog_query', q: q || '', page: page || 1, size: size || 60});
+    const rows = window.__idxRows;
+    if (!rows) return {online: true, index: false, items: [], total: 0, page: 1, has_more: false, error: ''};
+    const kw = String(q || '').toLowerCase().trim();
+    const matched = kw ? rows.filter(r => (r.repo + ' ' + (r.tagline || '')).toLowerCase().includes(kw)) : rows.slice();
+    const ps = size || 60, p = page || 1;
+    const items = matched.slice((p - 1) * ps, p * ps);
+    return {online: true, index: true, items, total: matched.length, page: p, page_size: ps,
+      has_more: p * ps < matched.length, source: '1ms_index', query: q || '',
+      hosts: (window.__idxState.hosts || []), error: '', hint: ''};
   },
   accel_status: async (force) => {
     window.__calls.push({fn:'accel_status', force: !!force});
@@ -1069,6 +1094,93 @@ assert_js = r"""
   ok('镜像目录恢复后重新展示全部镜像目录', document.querySelectorAll('#hubList .app-card').length === 4
      && $('hubList').innerText.includes('alist') && $('hubCount').textContent.includes('镜像目录'),
      document.querySelectorAll('#hubList .app-card').length + ' | ' + $('hubCount').textContent);
+
+  // ---- 全量镜像列表自动加载：打开 Docker Hub 商店后自动枚举第三方镜像仓库全部镜像并切到本机索引 ----
+  const mkIdx = (id, repo, desc, official, pulls, stars) => ({id, name: repo, repo, image: repo, tag: 'latest',
+    category: '镜像目录', port: 0, ports: [], volumes: [], env: {TZ: 'Asia/Shanghai'}, tagline: desc, intro: desc,
+    highlights: [], official, pulls, stars, updated: '2026-12-01', readiness: 'tcp', builtin: false, source: 'mirror_catalog'});
+  window.__idxRows = [
+    mkIdx('hubs-nginx', 'nginx', 'Official Nginx web server', true, 20000000000, 20000),
+    mkIdx('hubs-redis', 'redis', 'Official Redis', true, 12000000000, 12000),
+    mkIdx('hubs-linuxserver-plex', 'linuxserver/plex', 'Plex Media Server 家庭影音服务器', false, 500000000, 9000),
+    mkIdx('hubs-nextcloud-idx', 'nextcloud', '自托管网盘与协作平台（全量索引）', true, 190000, 7000),
+  ];
+  window.__idxPollMs = 30;
+  window.__idxState = {ok: true, ready: false, syncing: true, stale: false, phase: 'enum', loaded: 12300,
+    total: 205954, percent: 6, count: 0, updated_at: '', hosts: []};
+  const syncCallsBefore = window.__calls.filter(c => c.fn === 'hub_catalog_sync').length;
+  await Hub.startFullSync();
+  await sleep(40);
+  ok('同步进行中在计数行显示自动加载进度', $('hubCount').textContent.includes('正在自动加载全部镜像列表')
+     && $('hubCount').textContent.includes('12,300') && $('hubCount').textContent.includes('205,954')
+     && $('hubCount').textContent.includes('6%'), $('hubCount').textContent);
+  ok('无需用户点击即自动发起全量镜像同步', window.__calls.filter(c => c.fn === 'hub_catalog_sync').length > syncCallsBefore,
+     window.__calls.filter(c => c.fn === 'hub_catalog_sync').length + ' | ' + syncCallsBefore);
+  ok('同步进行中界面仍可浏览（保留当前目录列表）', document.querySelectorAll('#hubList .app-card').length >= 1,
+     document.querySelectorAll('#hubList .app-card').length);
+
+  window.__idxState = {ok: true, ready: true, syncing: false, stale: false, phase: 'done', loaded: 205954,
+    total: 205954, percent: 100, count: 205954, updated_at: '2026-12-25 00:30', hosts: ['docker.1ms.run']};
+  await sleep(280);
+  ok('全量索引就绪后自动切换为全部镜像列表', !!(Hub.idx && Hub.idx.ready) && $('hubCount').textContent.includes('全部镜像列表')
+     && $('hubCount').textContent.includes('共 4 个镜像') && $('hubCount').textContent.includes('docker.1ms.run')
+     && $('hubCount').textContent.includes('免登录') && $('hubCount').textContent.includes('已显示 4 个')
+     && $('hubCount').textContent.includes('索引更新于 2026-12-25 00:30'), $('hubCount').textContent);
+  ok('全部镜像列表直接展示本机索引里的镜像（无需再点加载下一页）', Hub.idx.items.length === 4
+     && $('hubList').innerText.includes('linuxserver/plex') && $('hubList').innerText.includes('nginx')
+     && $('hubList').innerText.includes('Official Redis'),
+     Hub.idx.items.length + ' | ' + $('hubList').innerText.slice(0, 60));
+  ok('自动切换后不再显示「正在加载」或空列表', !$('hubCount').textContent.includes('正在加载')
+     && !$('hubList').innerText.includes('没有匹配的镜像'), $('hubCount').textContent);
+
+  // 搜索框直接筛选本机全量索引
+  $('hubSearch').value = 'plex';
+  $('hubSearch').dispatchEvent(new Event('input'));
+  await sleep(340);
+  ok('搜索框在本机全量索引里筛选全部镜像', window.__calls.some(c => c.fn === 'hub_catalog_query' && c.q === 'plex' && c.page === 1)
+     && Hub.idx.items.length === 1 && Hub.idx.total === 1 && $('hubList').innerText.includes('linuxserver/plex')
+     && $('hubCount').textContent.includes('筛选「plex」') && $('hubCount').textContent.includes('共 1 个匹配镜像'),
+     $('hubCount').textContent);
+  $('hubSearch').value = '';
+  $('hubSearch').dispatchEvent(new Event('input'));
+  await sleep(340);
+  ok('清空搜索框恢复显示全部镜像列表', Hub.idx.query === '' && Hub.idx.total === 4
+     && $('hubCount').textContent.includes('全部镜像列表：共 4 个镜像'), $('hubCount').textContent);
+
+  // 全部镜像 60 个一页：加载下一页从本机索引追加
+  const many = [];
+  for (let i = 0; i < 70; i++) many.push(mkIdx('hubs-fill-' + i, 'fill/demo-' + i, '填充镜像 ' + i, false, 100 - i, 1));
+  window.__idxRows = many;
+  await Hub.loadIndexPage(1, true);
+  ok('全部镜像列表按 60 个一页展示并提供加载下一页', Hub.idx.items.length >= 60 && Hub.idx.total === 70
+     && window.__calls.some(c => c.fn === 'hub_catalog_query' && c.page === 1 && c.size === 60),
+     Hub.idx.items.length + ' | ' + Hub.idx.total);
+  await Hub.loadIndexPage(2, true);
+  await sleep(60);
+  ok('加载下一页从本机索引追加剩余镜像', Hub.idx.items.length === 70 && Hub.idx.page === 2 && Hub.idx.hasMore === false
+     && $('hubMoreBar').hidden === true, Hub.idx.items.length + ' | ' + Hub.idx.page + ' | ' + $('hubMoreBar').hidden);
+
+  // 自动加载失败：给出原因、保留可浏览目录，不再卡加载
+  window.__idxRows = null;
+  Hub.idx = null;
+  Hub.sync = null;
+  window.__idxState = {ok: true, ready: false, syncing: false, stale: false, phase: 'idle', loaded: 0, total: 0,
+    percent: 0, count: 0, updated_at: '', hosts: []};
+  window.__idxSyncFail = '无法连接镜像仓库读取镜像目录';
+  await Hub.startFullSync();
+  await sleep(60);
+  ok('自动加载全部镜像失败时给出原因并保持可浏览', Hub.idx === null
+     && $('hubCount').textContent.includes('自动加载全部镜像列表失败')
+     && $('hubCount').textContent.includes('无法连接镜像仓库读取镜像目录'), $('hubCount').textContent);
+  window.__idxSyncFail = '';
+
+  // 再次打开 Docker Hub 标签页会自动重试
+  const stCallsBefore = window.__calls.filter(c => c.fn === 'hub_catalog_state').length;
+  click(document.querySelector('.tab[data-tab="hub"]'));
+  await sleep(80);
+  ok('打开 Docker Hub 标签页自动检查并补发全量镜像加载', window.__calls.filter(c => c.fn === 'hub_catalog_state').length > stCallsBefore
+     && window.__calls.filter(c => c.fn === 'hub_catalog_sync').length >= 2,
+     window.__calls.filter(c => c.fn === 'hub_catalog_state').length);
 
   // ---- GitHub Token 设置 ----
   ok('GitHub Token 默认提示未配置', $('ghTokenState').textContent.includes('未配置'), $('ghTokenState').textContent);
