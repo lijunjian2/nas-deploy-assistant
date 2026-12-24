@@ -23,7 +23,7 @@ namespace NASSetup
         public const string IconFile = "NAS部署助手.ico";
         public const string UninstExe = "uninstall.exe";
         public const string UninstKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\NAS部署助手";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.0.7";
         public const string Publisher = "NAS部署助手";
     }
 
