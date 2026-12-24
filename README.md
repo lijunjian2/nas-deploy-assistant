@@ -1,14 +1,15 @@
 # NAS部署助手
 
+[![release](https://img.shields.io/github/v/release/lijunjian2/nas-deploy-assistant?label=release)](https://github.com/lijunjian2/nas-deploy-assistant/releases/latest) [![license](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE) [![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d6)](https://github.com/lijunjian2/nas-deploy-assistant/releases/latest)
+
 > 在 Windows 上把 Docker Compose 项目一键部署到自己的 NAS —— 选中项目、点一下，自动生成 Compose、上传、拉镜像、起容器。
 
 <p align="center">
-  <img src="docs/screenshots/deploy-page.png" alt="部署工具：填写 NAS 连接与安装目录，一键开始部署" width="820">
+  <img src="docs/screenshots/demo.gif" alt="演示：部署工具 → GitHub 镜像商店 → Docker Hub 商店" width="820">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/github-store.png" alt="GitHub 镜像商店：内置精选与公开仓库浏览" width="404">
-  <img src="docs/screenshots/dockerhub-store.png" alt="Docker Hub 商店：免登录浏览全部镜像目录" width="404">
+  <sub>大图：<a href="docs/screenshots/deploy-page.png">部署工具</a> ｜ <a href="docs/screenshots/github-store.png">GitHub 镜像商店</a> ｜ <a href="docs/screenshots/dockerhub-store.png">Docker Hub 商店</a></sub>
 </p>
 
 **[⬇ 下载一键安装包](https://github.com/lijunjian2/nas-deploy-assistant/releases/latest)** ｜ **[全部版本](https://github.com/lijunjian2/nas-deploy-assistant/releases)** ｜ [从源码构建](#五从源码运行与打包)
@@ -40,7 +41,7 @@ Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电
 
 ## 一、下载与使用
 
-1. **推荐：一键安装包** `installer/NAS部署助手-一键安装包.exe`（Releases 页面同名附件 `NAS-Deploy-Assistant-Setup-v1.0.6.exe`），双击后按向导安装：
+1. **推荐：一键安装包** `installer/NAS部署助手-一键安装包.exe`（Releases 页面同名附件 `NAS-Deploy-Assistant-Setup-v1.0.7.exe`），双击后按向导安装：
    - 默认安装到 `C:\Program Files\NAS部署助手`，可点「浏览...」改到任意文件夹（例如 `D:\NAS部署助手`）；
    - 默认勾选「创建桌面快捷方式」「创建开始菜单快捷方式，并写入“应用和功能”卸载列表」「安装完成后立即运行 NAS部署助手」；
    - 安装过程只释放内置的客户端 exe 并创建快捷方式，**不需要联网**；之后从桌面 / 开始菜单启动，卸载在 Windows「应用和功能」里点「卸载」，或运行安装目录下的 `uninstall.exe`；
@@ -48,7 +49,7 @@ Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电
 
    ![安装界面预览](installer/安装界面预览.png)
 
-2. **免安装单文件**：下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.6.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
+2. **免安装单文件**：下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.7.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
 3. 在「部署」页填写 NAS 地址、1Panel 面板端口与 API 密钥，测试连接。
 4. 在「GitHub 商店 / Docker Hub 商店 / 1Panel 应用商店」选择项目，点「一键部署」即可按 Compose 部署到 NAS。
 
@@ -178,3 +179,13 @@ node ui_boot_check.mjs             :: 模拟真实桌面端「桥接晚于页面
 - GitHub 登录只用 OAuth Device Flow（scope `read:user`），Token 与账号信息保存在本机缓存目录；`oauth_logout` 可随时清除。
 - 镜像站 / Docker Hub 账号密码只保存在本机 `%USERPROFILE%\.nas-deploy-assistant\dockerhub_auth.json`（仅当前用户可读），界面只显示脱敏后的用户名与 Token。
 - `unblock_github_hosts` 修改系统 hosts 前会备份到缓存目录，并且只注释 GitHub 相关回环条目。
+
+---
+
+## 八、开源许可
+
+本项目以 **MIT License** 开源，详见 [LICENSE](LICENSE)。
+
+可以自由用于个人或商业项目，修改、分发、二次开发都可以，保留版权声明即可。
+
+> 注意：程序连接的 NAS、1Panel 面板、GitHub、Docker Hub 均为你自己的服务或第三方服务，请遵守对应平台的使用条款；仓库中不包含任何第三方商标授权。
