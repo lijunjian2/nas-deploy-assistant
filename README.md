@@ -85,7 +85,7 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── compose_doctor.py          # Compose 校验与 AI 自动修复
 │   ├── build_client.py            # PyInstaller 打包脚本
 │   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（178 项）
-│   ├── test_*.py                  # 离线单元测试（143 项，5 项按环境跳过）
+│   ├── test_*.py                  # 离线单元测试（145 项，5 项按环境跳过）
 │   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
 │   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用
