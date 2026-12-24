@@ -1,5 +1,32 @@
 # NAS部署助手
 
+> 在 Windows 上把 Docker Compose 项目一键部署到自己的 NAS —— 选中项目、点一下，自动生成 Compose、上传、拉镜像、起容器。
+
+<p align="center">
+  <img src="docs/screenshots/deploy-page.png" alt="部署工具：填写 NAS 连接与安装目录，一键开始部署" width="820">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/github-store.png" alt="GitHub 镜像商店：内置精选与公开仓库浏览" width="404">
+  <img src="docs/screenshots/dockerhub-store.png" alt="Docker Hub 商店：免登录浏览全部镜像目录" width="404">
+</p>
+
+**[⬇ 下载一键安装包](https://github.com/lijunjian2/nas-deploy-assistant/releases/latest)** ｜ **[全部版本](https://github.com/lijunjian2/nas-deploy-assistant/releases)** ｜ [从源码构建](#五从源码运行与打包)
+
+**三步用起来**：装好 → 在「部署工具」页填 NAS 地址、1Panel 面板端口与 API 密钥 → 在商店里选项目点「一键部署」。
+
+**核心能力**
+
+- **三个商店，一个入口**：Docker Hub（免登录浏览公开镜像，本机缓存约一万个热门镜像）、GitHub（内置精选 + 公开仓库主题浏览与搜索）、1Panel 应用商店
+- **一键部署**：自动生成 Compose → 上传 NAS → 拉镜像 → 启动容器；Compose 先校验，常见问题自动修复
+- **网络不卡**：国内镜像加速站可多选，生成的 Compose 自动带前缀；GitHub 设备码登录把配额从 60 次/小时提到 5000 次/小时，hosts 被屏蔽也能完成授权
+- **凭据只存本机**：NAS 地址、面板密钥、仓库账号、GitHub 令牌全部保存在 `%USERPROFILE%\.nas-deploy-assistant`，不上传任何第三方服务器
+- **安装也简单**：约 18 MB 一键安装包，可自定义安装目录，写入「应用和功能」卸载列表，安装过程无需联网
+
+---
+
+### 仓库内容
+
 Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电脑上一键把 Docker 项目部署到自己的 NAS（通过 1Panel 面板），
 并内置 **GitHub 商店**、**Docker Hub 商店**、**1Panel 应用商店** 等镜像 / 项目来源。
 
@@ -114,6 +141,7 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── app.ico / app.manifest     # 安装程序图标与清单
 │   ├── NAS部署助手-一键安装包.exe    # 已构建的一键安装包（19,000,320 字节，内嵌最新客户端）
 │   └── 安装界面预览.png
+├── docs/screenshots/              # README 首屏界面截图（部署工具 / GitHub 镜像商店 / Docker Hub 商店）
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用
 ├── Dockerfile / compose.yaml      # NAS 端容器构建与编排
 └── deploy-code.txt                # 客户端可识别的部署代码示例
