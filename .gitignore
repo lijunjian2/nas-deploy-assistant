@@ -22,3 +22,4 @@ deploy-client/package_b64.py
 Thumbs.db
 deploy-client/dist-autotoken/
 deploy-client/dist-fullidx/
+installer/payload.bin

@@ -3,17 +3,29 @@
 Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电脑上一键把 Docker 项目部署到自己的 NAS（通过 1Panel 面板），
 并内置 **GitHub 商店**、**Docker Hub 商店**、**1Panel 应用商店** 等镜像 / 项目来源。
 
+- 一键安装包：`installer/NAS部署助手-一键安装包.exe`（Windows 64 位，双击安装，可自定义安装目录，创建桌面 / 开始菜单快捷方式并写入「应用和功能」卸载项，安装过程不需要联网）
 - 客户端程序：`deploy-client/dist/NAS部署助手.exe`（Windows 64 位，单文件，免安装）
 - 客户端源码：`deploy-client/`（Python 3.13 + pywebview + PyInstaller）
+- 安装包源码：`installer/`（C# WinForms，`build.ps1` 用系统自带 `csc.exe` 把客户端 exe 作为资源嵌入）
 - NAS 端：`app/`、`Dockerfile`、`compose.yaml`、`deploy-code.txt`（NAS 文件整理工具 / 部署模板）
 
 ---
 
 ## 一、下载与使用
 
-1. 下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.5.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
-2. 在「部署」页填写 NAS 地址、1Panel 面板端口与 API 密钥，测试连接。
-3. 在「GitHub 商店 / Docker Hub 商店 / 1Panel 应用商店」选择项目，点「一键部署」即可按 Compose 部署到 NAS。
+1. **推荐：一键安装包** `installer/NAS部署助手-一键安装包.exe`（Releases 页面同名附件 `NAS-Deploy-Assistant-Setup-v1.0.6.exe`），双击后按向导安装：
+   - 默认安装到 `C:\Program Files\NAS部署助手`，可点「浏览...」改到任意文件夹（例如 `D:\NAS部署助手`）；
+   - 默认勾选「创建桌面快捷方式」「创建开始菜单快捷方式，并写入“应用和功能”卸载列表」「安装完成后立即运行 NAS部署助手」；
+   - 安装过程只释放内置的客户端 exe 并创建快捷方式，**不需要联网**；之后从桌面 / 开始菜单启动，卸载在 Windows「应用和功能」里点「卸载」，或运行安装目录下的 `uninstall.exe`；
+   - 支持静默安装：`NAS部署助手-一键安装包.exe /S /DIR="D:\NAS部署助手"`（可选 `/DESKTOP=0`、`/STARTMENU=0`、`/RUN=0`）；静默卸载：`uninstall.exe /S`。
+
+   ![安装界面预览](installer/安装界面预览.png)
+
+2. **免安装单文件**：下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.6.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
+3. 在「部署」页填写 NAS 地址、1Panel 面板端口与 API 密钥，测试连接。
+4. 在「GitHub 商店 / Docker Hub 商店 / 1Panel 应用商店」选择项目，点「一键部署」即可按 Compose 部署到 NAS。
+
+> 安装包与客户端 exe 均未做代码签名，首次运行可能出现 Windows SmartScreen 提示，点「更多信息 → 仍要运行」即可。
 
 > 客户端只在本机读写自己的缓存目录 `%USERPROFILE%\.nas-deploy-assistant`，登录凭据仅保存在本机，不上传到任何服务器。
 >
@@ -96,6 +108,12 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── test_*.py                  # 离线单元测试（168 项，5 项按环境跳过）
 │   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
 │   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
+├── installer/                     # 一键安装包源码（C# WinForms，内嵌客户端 exe）
+│   ├── Installer.cs               # 安装 / 卸载界面与逻辑（自定义目录、快捷方式、卸载注册表、静默模式）
+│   ├── build.ps1                  # 构建脚本：用系统 csc.exe 把 deploy-client/dist/NAS部署助手.exe 作为资源嵌入
+│   ├── app.ico / app.manifest     # 安装程序图标与清单
+│   ├── NAS部署助手-一键安装包.exe    # 已构建的一键安装包（19,000,320 字节，内嵌最新客户端）
+│   └── 安装界面预览.png
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用
 ├── Dockerfile / compose.yaml      # NAS 端容器构建与编排
 └── deploy-code.txt                # 客户端可识别的部署代码示例
@@ -108,6 +126,8 @@ cd deploy-client
 pip install pywebview paramiko
 python deploy_client.py            :: 直接运行（需要本机 Python 3.11+）
 python build_client.py dist        :: 重新打包单文件 exe 到 dist/NAS部署助手.exe
+cd ..
+powershell -ExecutionPolicy Bypass -File installer\build.ps1   :: 重新构建一键安装包（把 dist 里的客户端 exe 嵌入安装程序，需要 Windows 自带的 .NET Framework 4 csc.exe）
 ```
 
 ## 六、测试
