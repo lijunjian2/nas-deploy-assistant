@@ -307,15 +307,28 @@ class MirrorSearchTests(_Isolated):
             dh.search_hub("redis", page=2)
         self.assertEqual(official.call_count, 1)
 
-    def test_search_hub_skips_mirror_search_when_1ms_unchecked(self):
+    def test_search_hub_uses_public_mirror_search_even_when_1ms_unchecked(self):
+        # 勾选只影响拉取/标签/清单；全量镜像搜索是公开服务，不需要登录或先勾选 docker.1ms.run
         dh.set_enabled_mirrors(["docker.m.daocloud.io"])
         with mock.patch.object(dh, "_official_search", side_effect=TimeoutError("blocked")), \
-                mock.patch.object(dh, "mirror_search", side_effect=AssertionError("should skip")) as ms, \
-                mock.patch.object(dh, "_mirror_search_item", return_value=None):
+                mock.patch.object(dh, "mirror_search", return_value={
+                    "items": [{"id": "hubs-nginx", "repo": "nginx", "source": "mirror_search"}],
+                    "total": 4528, "page": 1, "page_size": 25, "source": "1ms"}) as ms:
+            res = dh.search_hub("nginx")
+        self.assertTrue(res["online"])
+        self.assertEqual(res["source"], "1ms")
+        self.assertTrue(res["fallback"])
+        ms.assert_called_once()
+
+    def test_search_hub_reports_error_when_both_sources_fail(self):
+        with mock.patch.object(dh, "_official_search", side_effect=TimeoutError("blocked")), \
+                mock.patch.object(dh, "mirror_search", side_effect=TimeoutError("1ms down")), \
+                mock.patch.object(dh, "_mirror_search_item", return_value=None), \
+                mock.patch.object(dh.net_accel, "hosts_block_hint", return_value=""):
             res = dh.search_hub("nginx")
         self.assertFalse(res["online"])
-        self.assertIn("未勾选 docker.1ms.run", res["error"])
-        ms.assert_not_called()
+        self.assertIn("1ms down", res["error"])
+        self.assertEqual(res["items"], [])
 
     def test_search_hub_ref_like_query_reads_single_image(self):
         fake_item = {"id": "hubs-nginx-1-27", "repo": "nginx", "image": "nginx:1.27", "tag": "1.27", "source": "mirror"}
@@ -331,21 +344,23 @@ class MirrorSearchTests(_Isolated):
 
 
 class MirrorCatalogTests(_Isolated):
-    def test_mirror_catalog_lists_full_catalog_from_checked_mirrors(self):
-        dh.set_enabled_mirrors(["docker.1ms.run", "docker.m.daocloud.io"])
-        payload = {
-            "code": 0,
-            "data": {
-                "total": 205953, "page": 2, "page_size": 24,
-                "list": [
-                    {"repository_name": "library/nginx", "description": "Official Nginx", "is_official": True,
-                     "pull_count": 20000000000, "star_count": 20000, "last_modified": "2026-12-01T10:00:00+08:00"},
-                    {"repository_name": "stakater/reloader", "description": "Reloader", "is_official": False,
-                     "pull_count": 24219249637, "star_count": 13, "last_modified": "2024-10-16T21:48:34+08:00"},
-                ],
-            },
-        }
-        with mock.patch.object(dh, "_plain_get_json", return_value=payload) as get:
+    PAYLOAD = {
+        "code": 0,
+        "data": {
+            "total": 205953, "page": 2, "page_size": 24,
+            "list": [
+                {"repository_name": "library/nginx", "description": "Official Nginx", "is_official": True,
+                 "pull_count": 20000000000, "star_count": 20000, "last_modified": "2026-12-01T10:00:00+08:00"},
+                {"repository_name": "stakater/reloader", "description": "Reloader", "is_official": False,
+                 "pull_count": 24219249637, "star_count": 13, "last_modified": "2024-10-16T21:48:34+08:00"},
+            ],
+        },
+    }
+
+    def test_mirror_catalog_lists_full_catalog_without_login_or_mirror_checks(self):
+        # 未登录任何仓库、只勾选了不支持目录的 DaoCloud，也照常展示全量镜像目录
+        dh.set_enabled_mirrors(["docker.m.daocloud.io"])
+        with mock.patch.object(dh, "_plain_get_json", return_value=self.PAYLOAD) as get:
             res = dh.mirror_catalog(page=2, page_size=24)
         url = get.call_args.args[0]
         self.assertIn("query=&", url)          # 空关键词 = 全量镜像目录
@@ -355,9 +370,12 @@ class MirrorCatalogTests(_Isolated):
         self.assertEqual(res["source"], "1ms")
         self.assertEqual(res["total"], 205953)
         self.assertEqual(res["page"], 2)
-        self.assertEqual(res["hosts"], ["docker.1ms.run"])
-        self.assertEqual(res["mirror_hosts"], ["docker.1ms.run", "docker.m.daocloud.io"])
-        self.assertEqual(res["skipped"], ["docker.m.daocloud.io"])
+        self.assertEqual(res["hosts"], ["1ms.run"])
+        self.assertEqual(res["mirror_hosts"][0], "docker.m.daocloud.io")
+        self.assertIn("docker.1ms.run", res["mirror_hosts"])
+        self.assertEqual(res["skipped"], [])
+        self.assertTrue(res["has_more"])
+        self.assertIn("无需登录", res["hint"])
         self.assertEqual([x["repo"] for x in res["items"]], ["nginx", "stakater/reloader"])
         self.assertTrue(all(x["category"] == "镜像目录" and x["source"] == "mirror_catalog" for x in res["items"]))
         first = res["items"][0]
@@ -368,6 +386,23 @@ class MirrorCatalogTests(_Isolated):
         cached = net_accel.cache_get("hub:msearch::2:24", ttl=600)
         self.assertEqual(cached["items"][0]["source"], "mirror_search")
         self.assertEqual(cached["items"][0]["category"], "Docker Hub 搜索")
+
+    def test_mirror_catalog_has_more_flag_on_last_page(self):
+        payload = {"code": 0, "data": {"total": 30, "page": 2, "page_size": 24, "list": self.PAYLOAD["data"]["list"]}}
+        with mock.patch.object(dh, "_plain_get_json", return_value=payload):
+            res = dh.mirror_catalog(page=2, page_size=24)
+        self.assertFalse(res["has_more"])
+
+    def test_mirror_catalog_works_when_no_mirror_checked(self):
+        dh.set_enabled_mirrors([])
+        with mock.patch.object(dh, "_plain_get_json", return_value=self.PAYLOAD):
+            res = dh.mirror_catalog(page=1, page_size=24)
+        self.assertTrue(res["online"])
+        self.assertEqual(res["source"], "1ms")
+        self.assertEqual([x["repo"] for x in res["items"]], ["nginx", "stakater/reloader"])
+        # 未勾选任何仓库时候选仍覆盖全部公开镜像仓库
+        self.assertIn("docker.1ms.run", res["mirror_hosts"])
+        self.assertIn("docker.m.daocloud.io", res["mirror_hosts"])
 
     def test_mirror_catalog_falls_back_to_registry_catalog(self):
         dh.set_enabled_mirrors(["docker.m.daocloud.io"])
@@ -394,11 +429,12 @@ class MirrorCatalogTests(_Isolated):
             return FakeResp('{"repositories":["library/nginx","team/app"]}',
                             '</v2/_catalog?n=2&last=team%2Fapp>; rel="next"')
 
-        with mock.patch.object(dh, "mirror_search", side_effect=AssertionError("1ms 未勾选不应调用")), \
+        with mock.patch.object(dh, "CATALOG_MIRROR_MAX", 1), \
+                mock.patch.object(dh, "mirror_search", side_effect=TimeoutError("1ms down")), \
                 mock.patch("dockerhub_store.urllib.request.urlopen", side_effect=fake_urlopen):
             r1 = dh.mirror_catalog(page=1, page_size=2)
             r2 = dh.mirror_catalog(page=2, page_size=2)
-        self.assertTrue(r1["online"])
+        self.assertTrue(r1["online"], r1)
         self.assertEqual(r1["source"], "catalog")
         self.assertEqual(r1["hosts"], ["docker.m.daocloud.io"])
         self.assertEqual([x["repo"] for x in r1["items"]], ["nginx", "team/app"])
@@ -409,10 +445,29 @@ class MirrorCatalogTests(_Isolated):
         self.assertEqual(r1["total"], 0)
         self.assertIn("/v2/_catalog?", calls[0])
         self.assertIn("n=2", calls[0])
-        self.assertTrue(r2["online"])
+        self.assertTrue(r2["online"], r2)
         self.assertEqual([x["repo"] for x in r2["items"]], ["redis", "bitnami/redis"])
         self.assertFalse(r2["has_more"])
-        self.assertIn("last=team%2Fapp", calls[1])
+        self.assertTrue(any("last=team%2Fapp" in u for u in calls))
+
+    def test_mirror_catalog_fallback_probes_candidates_concurrently(self):
+        dh.set_enabled_mirrors(["docker.m.daocloud.io"])
+        probed = []
+
+        def fake_catalog(host, page=1, page_size=24, timeout=8.0, force=False):
+            probed.append(host)
+            if host == "docker.m.daocloud.io":
+                raise dh.DeployError(f"{host} 不支持列出镜像目录（HTTP 405）")
+            return {"items": [{"id": "hubs-nginx", "repo": "nginx"}], "has_more": False, "next_cursor": ""}
+
+        with mock.patch.object(dh, "mirror_search", side_effect=TimeoutError("1ms down")), \
+                mock.patch.object(dh, "_registry_catalog_page", side_effect=fake_catalog):
+            res = dh.mirror_catalog(page=1, page_size=24)
+        self.assertTrue(res["online"])
+        self.assertEqual(res["source"], "catalog")
+        self.assertEqual(res["hosts"], ["docker.1ms.run"])
+        self.assertEqual(probed[0], "docker.m.daocloud.io")       # 勾选的排第一
+        self.assertEqual(len(probed), dh.CATALOG_MIRROR_MAX)
 
     def test_mirror_catalog_retries_with_bearer_on_401(self):
         dh.set_enabled_mirrors(["docker.m.daocloud.io"])
@@ -444,7 +499,8 @@ class MirrorCatalogTests(_Isolated):
                                              {"WWW-Authenticate": challenge}, io.BytesIO(b"{}"))
             return FakeResp('{"repositories":["library/nginx"]}')
 
-        with mock.patch.object(dh, "mirror_search", side_effect=AssertionError("not called")), \
+        with mock.patch.object(dh, "CATALOG_MIRROR_MAX", 1), \
+                mock.patch.object(dh, "mirror_search", side_effect=TimeoutError("1ms down")), \
                 mock.patch("dockerhub_store.urllib.request.urlopen", side_effect=fake_urlopen):
             res = dh.mirror_catalog(1, page_size=24)
         self.assertTrue(res["online"], res)
@@ -453,21 +509,20 @@ class MirrorCatalogTests(_Isolated):
         self.assertIn("registry%3Acatalog%3A%2A", seen[1][0])
         self.assertEqual(seen[2][1], "Bearer cat-token-1234567890")
 
-    def test_mirror_catalog_reports_unsupported_or_empty(self):
-        dh.set_enabled_mirrors([])
-        r0 = dh.mirror_catalog(1)
-        self.assertFalse(r0["online"])
-        self.assertIn("未勾选任何可用", r0["error"])
+    def test_mirror_catalog_reports_error_when_all_sources_fail(self):
         dh.set_enabled_mirrors(["docker.m.daocloud.io"])
         err = urllib.error.HTTPError("https://docker.m.daocloud.io/v2/_catalog?n=24", 405,
                                      "Method Not Allowed", {}, io.BytesIO(b"{}"))
-        with mock.patch.object(dh, "mirror_search", side_effect=AssertionError("not called")), \
+        with mock.patch.object(dh, "CATALOG_MIRROR_MAX", 1), \
+                mock.patch.object(dh, "mirror_search", side_effect=TimeoutError("1ms down")), \
                 mock.patch("dockerhub_store.urllib.request.urlopen", side_effect=err):
             r = dh.mirror_catalog(1)
         self.assertFalse(r["online"])
+        self.assertIn("1ms down", r["error"])
         self.assertIn("405", r["error"])
         self.assertEqual(r["skipped"], ["docker.m.daocloud.io"])
         self.assertEqual(r["items"], [])
+        self.assertEqual(r["mirror_hosts"][0], "docker.m.daocloud.io")
 
 
 if __name__ == "__main__":

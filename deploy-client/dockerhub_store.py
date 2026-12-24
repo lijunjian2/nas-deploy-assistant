@@ -28,6 +28,7 @@ HUB_WEB = "https://hub.docker.com"
 # 1ms.run 镜像搜索服务：国内直连，覆盖 Docker Hub 全量镜像并支持翻页（与 docker.1ms.run 同一运营方）
 MIRROR_SEARCH_URL = "https://1ms.run/api/v1/registry/search"
 SEARCH_MIRROR_HOSTS = ("docker.1ms.run", "hub.rat.dev")
+CATALOG_MIRROR_MAX = 4          # 目录回退 _catalog 时并发探测的镜像仓库数量上限
 HUB_API_FAIL_TTL = 600.0
 _HUB_API_BAD_UNTIL = 0.0
 
@@ -1004,13 +1005,6 @@ def _map_search_row(row: dict, source: str) -> dict | None:
     }
 
 
-def _search_mirror_enabled() -> bool:
-    enabled = enabled_mirrors()
-    if enabled is None:
-        return True
-    return any(h in enabled for h in SEARCH_MIRROR_HOSTS)
-
-
 def _plain_get_json(url: str, timeout: float = 8.0) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": "nas-deploy-assistant", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1147,70 +1141,99 @@ def _registry_catalog_page(host: str, page: int = 1, page_size: int = 24, timeou
     return result
 
 
-def mirror_catalog(page: int = 1, page_size: int = 24, timeout: float = 8.0, force: bool = False) -> dict:
-    """列出「已勾选的国内镜像仓库」里的镜像目录（按页返回）。
+def _catalog_candidate_hosts() -> list[str]:
+    """镜像目录的候选镜像仓库（主机名）：勾选的优先，其次实测可用的，最后全部公开仓库。
 
-    数据来源：
-    1. 已勾选 docker.1ms.run / hub.rat.dev 时，走 1ms.run 全量镜像目录（含简介、拉取数、Star，可翻页到底）；
-    2. 否则（或 1ms 目录失败时）逐个尝试已勾选仓库的 Registry v2 `/v2/_catalog` 仓库清单。
+    浏览镜像目录不需要登录，也不要求先勾选某个仓库；勾选只决定优先尝试顺序。
+    """
+    ordered: list[str] = []
+
+    def add(host: str) -> None:
+        h = mirror_host(host)
+        if h and h not in ordered:
+            ordered.append(h)
+
+    for h in (enabled_mirrors() or []):
+        add(h)
+    cached = net_accel.cache_get(_MIRROR_CACHE_KEY, ttl=MIRROR_STATUS_TTL)
+    if isinstance(cached, dict):
+        for base in (cached.get("usable") or []):
+            add(base)
+    for site in MIRROR_SITES:
+        if site.get("public", True):
+            add(site["base"])
+    return ordered
+
+
+def mirror_catalog(page: int = 1, page_size: int = 24, timeout: float = 8.0, force: bool = False) -> dict:
+    """列出 Docker Hub 全部镜像目录（按页返回，无需登录任何第三方镜像仓库）。
+
+    数据来源（按顺序尝试，全部公开、免登录）：
+    1. 1ms.run 公开全量镜像目录（国内直连，含简介、拉取数、Star，可翻页到底）；
+    2. 1ms.run 失败时，并发读取候选镜像仓库的 Registry v2 `/v2/_catalog` 仓库清单，取优先级最高且成功的一个；
+    3. 都失败时返回 online=False 与原因，界面保留内置精选目录不受影响。
     """
     page = max(1, int(page or 1))
     page_size = max(1, min(50, int(page_size or 24)))
-    enabled = enabled_mirrors()
-    if enabled is not None:
-        hosts = list(dict.fromkeys(mirror_host(h) for h in enabled if mirror_host(h)))
-    else:
-        cached = net_accel.cache_get("hub:mirrors:v1", ttl=MIRROR_STATUS_TTL)
-        if isinstance(cached, dict) and cached.get("usable"):
-            hosts = list(dict.fromkeys(mirror_host(b) for b in cached["usable"]))
-        else:
-            hosts = [mirror_host(site["base"]) for site in MIRROR_SITES if site.get("public", True)]
-    if not hosts:
-        return {"online": False, "items": [], "total": 0, "page": page, "page_size": page_size,
-                "source": "", "hosts": [], "mirror_hosts": [], "skipped": [], "has_more": False,
-                "error": "未勾选任何可用的国内镜像仓库，请至少勾选一个可用仓库"}
-
+    hosts = _catalog_candidate_hosts()
     skipped: list[str] = []
     errors: list[str] = []
-    search_hosts = [h for h in hosts if h in SEARCH_MIRROR_HOSTS]
-    if search_hosts:
-        try:
-            res = mirror_search("", page, page_size, timeout=max(6.0, float(timeout)), force=force)
-            items = []
-            for it in res.get("items") or []:
-                row = dict(it)
-                row["source"] = "mirror_catalog"
-                row["category"] = "镜像目录"
-                items.append(row)
-            total = int(res.get("total") or 0)
-            return {
-                "online": True, "items": items, "total": total,
-                "page": int(res.get("page") or page), "page_size": int(res.get("page_size") or page_size),
-                "source": "1ms", "hosts": search_hosts, "mirror_hosts": hosts,
-                "skipped": [h for h in hosts if h not in search_hosts], "has_more": True,
-                "error": "",
-                "hint": f"镜像目录来自已勾选的国内镜像仓库（{'、'.join(search_hosts)}）：共 {total} 个镜像，当前第 {page} 页",
-            }
-        except Exception as exc:  # noqa: BLE001 - 1ms 目录失败时继续尝试 _catalog
-            errors.append(f"1ms 全量镜像目录：{exc}")
 
-    for host in hosts:
-        try:
-            res = _registry_catalog_page(host, page, page_size, timeout=timeout, force=force)
-            return {
-                "online": True, "items": res["items"], "total": 0, "page": page, "page_size": page_size,
-                "source": "catalog", "hosts": [host], "mirror_hosts": hosts,
-                "skipped": [h for h in hosts if h != host], "has_more": bool(res.get("has_more")),
-                "error": "",
-                "hint": f"镜像目录来自已勾选镜像仓库 {host} 的仓库清单（Registry v2 _catalog）",
-            }
-        except Exception as exc:  # noqa: BLE001 - 单个仓库不支持就跳过
+    # 1) 1ms.run 公开全量目录：只是公开索引，与登录、镜像勾选无关
+    try:
+        res = mirror_search("", page, page_size, timeout=max(5.0, min(8.0, float(timeout))), force=force)
+        items = []
+        for it in res.get("items") or []:
+            row = dict(it)
+            row["source"] = "mirror_catalog"
+            row["category"] = "镜像目录"
+            items.append(row)
+        total = int(res.get("total") or 0)
+        has_more = bool(items) and (page * page_size < total if total else True)
+        return {
+            "online": True, "items": items, "total": total,
+            "page": int(res.get("page") or page), "page_size": int(res.get("page_size") or page_size),
+            "source": "1ms", "hosts": ["1ms.run"], "mirror_hosts": hosts,
+            "skipped": [], "has_more": has_more, "error": "",
+            "hint": f"镜像目录来自公开全量索引 1ms.run（无需登录）：共 {total} 个镜像，当前第 {page} 页",
+        }
+    except Exception as exc:  # noqa: BLE001 - 1ms 失败时继续尝试 _catalog
+        errors.append(f"1ms.run 全量镜像目录：{exc}")
+
+    # 2) Registry v2 _catalog 回退：并发探测前几个候选仓库，按候选顺序取第一个成功的
+    candidates = hosts[:CATALOG_MIRROR_MAX]
+    if candidates:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def probe(host: str):
+            try:
+                return host, _registry_catalog_page(
+                    host, page, page_size,
+                    timeout=min(5.0, max(2.5, float(timeout) - 2.0)), force=force,
+                ), ""
+            except Exception as exc:  # noqa: BLE001 - 逐站收集失败原因
+                return host, None, str(exc)
+
+        with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+            probed = {host: (res, err) for host, res, err in pool.map(probe, candidates)}
+        for host in hosts:
+            if host not in probed:
+                continue
+            res, err = probed[host]
+            if res is not None:
+                return {
+                    "online": True, "items": res["items"], "total": 0, "page": page, "page_size": page_size,
+                    "source": "catalog", "hosts": [host], "mirror_hosts": hosts,
+                    "skipped": [h for h in hosts if h != host],
+                    "has_more": bool(res.get("has_more")), "error": "",
+                    "hint": f"镜像目录来自镜像仓库 {host} 的公开仓库清单（Registry v2 _catalog）",
+                }
             skipped.append(host)
-            errors.append(str(exc))
+            errors.append(err)
 
     return {"online": False, "items": [], "total": 0, "page": page, "page_size": page_size,
             "source": "", "hosts": [], "mirror_hosts": hosts, "skipped": skipped, "has_more": False,
-            "error": "；".join(dict.fromkeys(errors))[:320] or "已勾选的镜像仓库都不支持列出镜像目录"}
+            "error": "；".join(dict.fromkeys(errors))[:320] or "镜像目录服务暂时不可用，请稍后重试"}
 
 
 def _official_search(query: str, page: int = 1, page_size: int = 25, timeout: float = 4.0) -> dict:
@@ -1266,18 +1289,16 @@ def search_hub(query: str, page: int = 1, page_size: int = 25, timeout: float = 
             official_err = str(exc)
             _HUB_API_BAD_UNTIL = time.time() + HUB_API_FAIL_TTL
 
+    # 1ms.run 公开镜像搜索服务：免登录、国内直连，不依赖镜像仓库勾选（勾选只影响拉取/标签/清单）
     mirror_err = ""
-    if _search_mirror_enabled():
-        try:
-            res = mirror_search(q, page, page_size, timeout=max(6.0, float(timeout)), force=force)
-            return {
-                "online": True, **res, "error": "", "fallback": True, "official_error": official_err,
-                "hint": f"已通过国内镜像搜索服务（1ms.run）检索 Docker Hub 全量镜像：共 {res['total']} 个结果，当前第 {res['page']} 页",
-            }
-        except Exception as exc:  # noqa: BLE001
-            mirror_err = str(exc)
-    else:
-        mirror_err = "未勾选 docker.1ms.run 镜像仓库，已跳过 1ms.run 全量镜像搜索服务"
+    try:
+        res = mirror_search(q, page, page_size, timeout=max(6.0, float(timeout)), force=force)
+        return {
+            "online": True, **res, "error": "", "fallback": True, "official_error": official_err,
+            "hint": f"已通过国内镜像搜索服务（1ms.run）检索 Docker Hub 全量镜像：共 {res['total']} 个结果，当前第 {res['page']} 页",
+        }
+    except Exception as exc:  # noqa: BLE001
+        mirror_err = str(exc)
 
     if not ref_like:
         fallback_item = _mirror_search_item(q)

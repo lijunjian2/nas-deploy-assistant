@@ -275,6 +275,8 @@ HTML = r"""<!doctype html>
   .mirror-item .mi-check input{width:14px;height:14px;margin:0;cursor:pointer;accent-color:#2563eb}
   .mirror-item .mi-check.disabled{color:#94a3b8;cursor:not-allowed}
   .mirror-item.off{border-style:dashed;background:#fafafa}
+  .mirror-box .gh-token-bar{margin:10px 0 0;background:#fff}
+  .mirror-box .mirror-sep{font-size:12px;color:#64748b;margin:10px 0 0}
   .hub-auth-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;background:#e0f2fe;color:#075985;font-size:12px;font-weight:600;border:1px solid #bae6fd}
   .hub-more{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;padding:12px 0 4px}
   .hub-more .hint{margin:0}
@@ -412,15 +414,6 @@ HTML = r"""<!doctype html>
 </main>
 
 <main id="tabHub" hidden>
-  <div class="gh-token-bar" id="hubAuthBar">
-    <div class="gh-auth-row">
-      <span class="gh-auth-title">仓库账号</span>
-      <button type="button" class="btn btn-primary btn-sm" id="hubLoginBtn">登录获取仓库 Token</button>
-      <span class="hub-auth-chip" id="hubAuthChip" hidden></span>
-      <button type="button" class="btn btn-ghost btn-sm" id="hubLogoutBtn" hidden>退出登录</button>
-      <span class="hint" id="hubAuthState">登录 Docker Hub 或毫秒镜像账号后自动获取仓库 Token（Bearer），拉取镜像时携带（更高配额 / 私有仓库 / 镜像站登录通道）</span>
-    </div>
-  </div>
   <div class="store-tools">
     <input type="text" class="search" id="hubSearch" placeholder="在镜像目录中筛选，或输入镜像名（如 nginx:1.27、linuxserver/plex）后点「读取镜像」">
     <select id="hubCategory"></select>
@@ -431,7 +424,7 @@ HTML = r"""<!doctype html>
   </div>
   <div class="mirror-box" id="mirrorBox" hidden>
     <div class="mirror-head">
-      <span class="mirror-title">国内镜像仓库地址</span>
+      <span class="mirror-title">国内镜像仓库地址（可选）</span>
       <span class="hint" id="mirrorSummary">正在探测国内镜像仓库（读取镜像标签与清单）…</span>
       <button type="button" class="btn btn-ghost btn-sm" id="mirrorSelectAllBtn">勾选全部可用</button>
       <button type="button" class="btn btn-ghost btn-sm" id="mirrorClearBtn">取消全选</button>
@@ -440,11 +433,20 @@ HTML = r"""<!doctype html>
       <button type="button" class="btn btn-ghost btn-sm" id="mirrorCopyJsonBtn">复制 daemon.json</button>
     </div>
     <div class="mirror-list" id="mirrorList"></div>
+    <div class="gh-token-bar" id="hubAuthBar">
+      <div class="gh-auth-row">
+        <span class="gh-auth-title">仓库账号（可选）</span>
+        <button type="button" class="btn btn-primary btn-sm" id="hubLoginBtn">登录获取仓库 Token</button>
+        <span class="hub-auth-chip" id="hubAuthChip" hidden></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="hubLogoutBtn" hidden>退出登录</button>
+        <span class="hint" id="hubAuthState">无需登录即可浏览、筛选并一键安装全部 Docker Hub 镜像；登录 Docker Hub 或毫秒镜像账号仅用于自动获取仓库 Token（更高拉取配额 / 私有仓库 / 镜像站登录通道）</span>
+      </div>
+    </div>
   </div>
   <div class="store-layout">
     <div>
       <div class="hint" id="hubAccelHint" style="margin-bottom:6px"></div>
-      <div class="hint" style="margin-bottom:8px" id="hubCount">正在加载 Docker Hub 镜像目录…</div>
+      <div class="hint" style="margin-bottom:8px" id="hubCount">正在显示内置精选镜像，并加载全部镜像目录…</div>
       <div class="app-list" id="hubList"></div>
       <div class="hub-more" id="hubMoreBar" hidden></div>
     </div>
@@ -636,6 +638,22 @@ function checkConnFields(f, needDir) {
   if (!f.host || !f.port || !f.user || !f.pwd) { setStatus('请填写 NAS 地址、SSH 端口、用户名和密码', 'err'); return false; }
   if (needDir && !f.installDir.startsWith('/')) { setStatus('安装目录必须是 NAS 上的绝对路径（以 / 开头）', 'err'); return false; }
   return true;
+}
+// 调用后端接口并加超时保护：后端网络慢或浏览器桥接无响应时也一定会结束，界面不会被「正在加载…」卡死
+function apiCall(name, ms, ...args) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const limit = Math.max(50, Number(ms) || 15000);
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      reject(new Error(`请求 ${name} 超时（${(limit / 1000).toFixed(limit < 1000 ? 1 : 0)} 秒无响应）`));
+    }, limit);
+    Promise.resolve()
+      .then(() => pywebview.api[name](...args))
+      .then(v => { if (done) return; done = true; clearTimeout(timer); resolve(v); },
+            e => { if (done) return; done = true; clearTimeout(timer); reject(e); });
+  });
 }
 
 async function pollLogs() {
@@ -1920,6 +1938,8 @@ $('ghResult').addEventListener('click', e => {
 });
 
 const HUB_CATEGORIES = ['全部','数据库','缓存与消息','Web 与代理','开发运维','内容建站','镜像直装'];
+// 脚本末尾执行时 DOM 已就绪：先填充分类下拉，避免初始化未完成时按分类筛选把列表筛成 0 项
+$('hubCategory').innerHTML = HUB_CATEGORIES.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
 const fmtPulls = n => {
   n = Number(n) || 0;
   if (n >= 1e8) return (n / 1e8).toFixed(1).replace(/\.0$/, '') + ' 亿';
@@ -1973,12 +1993,12 @@ const HubAuth = {
         : '');
     } else {
       chip.hidden = true; login.hidden = false; logout.hidden = true;
-      state.textContent = r.message || '登录 Docker Hub 或毫秒镜像账号后自动获取仓库 Token（Bearer），拉取镜像时携带（更高配额 / 私有仓库 / 镜像站登录通道）';
+      state.textContent = r.message || '无需登录即可浏览、筛选并一键安装全部 Docker Hub 镜像；登录 Docker Hub 或毫秒镜像账号仅用于自动获取仓库 Token（更高拉取配额 / 私有仓库 / 镜像站登录通道）';
     }
   },
   async refresh() {
     try {
-      const r = await pywebview.api.hub_auth_status();
+      const r = await apiCall('hub_auth_status', 8000);
       this.apply(r);
       if (r && r.providers) this.providers = r.providers;
     } catch (e) { /* 读取登录状态失败时保持默认提示 */ }
@@ -1987,7 +2007,7 @@ const HubAuth = {
     $('hubLoginState').textContent = '';
     $('hubLoginState').style.color = '';
     try {
-      const r = await pywebview.api.hub_auth_status();
+      const r = await apiCall('hub_auth_status', 8000);
       this.apply(r);
       if (r && r.providers && r.providers.length) this.providers = r.providers;
     } catch (e) { /* 忽略 */ }
@@ -2022,7 +2042,7 @@ const HubAuth = {
     const btn = $('hubLoginSubmitBtn');
     btn.disabled = true; btn.textContent = '登录中…'; st.style.color = ''; st.textContent = '正在向仓库认证服务验证并申请仓库 Token…';
     try {
-      const r = await pywebview.api.hub_login(provider, username, secret);
+      const r = await apiCall('hub_login', 30000, provider, username, secret);
       if (r && r.ok) {
         this.apply(r);
         $('hubLoginSecret').value = '';
@@ -2038,7 +2058,7 @@ const HubAuth = {
   },
   async logout() {
     try {
-      const r = await pywebview.api.hub_logout();
+      const r = await apiCall('hub_logout', 10000);
       this.apply(r);
       setStatus('已退出仓库账号登录，本地保存的凭据与仓库 Token 已清除', 'ok');
     } catch (e) { setStatus('退出登录失败：' + String(e), 'err'); }
@@ -2049,7 +2069,11 @@ const Hub = {
   items: [], selected: null, detail: null, resolveSeq: 0,
   mirrors: null, mirrorItems: [], preferredMirror: '',
   enabledSet: false, enabledList: [], search: null,
-  dir: null, dirLoading: false, _initSel: '', _userPicked: false,
+  dir: null, dirLoading: false, dirError: '', _catReload: false, _initSel: '', _userPicked: false,
+
+  // 单次接口的最长等待时间（毫秒）：可用 window.__catTimeoutMs 覆盖，便于界面自检模拟后端无响应
+  catTimeout() { return Number(window.__catTimeoutMs) || 18000; },
+  apiTimeout(ms) { return Number(window.__catTimeoutMs) || ms; },
 
   mirrorHosts() { return (this.mirrorItems || []).map(m => m.host); },
 
@@ -2094,9 +2118,9 @@ const Hub = {
     const btn = $('mirrorRefreshBtn');
     if (btn && force) btn.disabled = true;
     try {
-      const r = await pywebview.api.hub_mirrors(!!force);
+      const r = await apiCall('hub_mirrors', this.apiTimeout(25000), !!force);
       if (!r || !r.ok) {
-        if (sum) sum.textContent = '镜像仓库探测失败：' + ((r && r.error) || '未知错误');
+        if (sum) sum.textContent = '镜像仓库探测失败：' + ((r && r.error) || '未知错误') + '（不影响浏览与搜索镜像）';
         return;
       }
       this.mirrors = r;
@@ -2108,7 +2132,7 @@ const Hub = {
       this.renderMirrors();
       if (force) setStatus(`国内镜像仓库探测完成：可用 ${(r.usable || []).length} 个，已勾选 ${this.enabledList.length} 个，最快 ${String(r.fastest || '').replace(/^https?:\/\//, '') || '-'}`, 'ok');
     } catch (e) {
-      if (sum) sum.textContent = '镜像仓库探测异常：' + String(e);
+      if (sum) sum.textContent = '镜像仓库探测超时或异常：' + String((e && e.message) || e) + '（不影响浏览与搜索镜像，可点「重新测速」重试）';
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -2123,7 +2147,7 @@ const Hub = {
     if (sum) {
       const fast = String(r.fastest || '').replace(/^https?:\/\//, '');
       sum.textContent = usable.length
-        ? `已探测 ${items.length} 个国内镜像仓库：${usable.length} 个可正常拉取，最快 ${fast}${r.fastest_ms != null ? '（' + Math.round(r.fastest_ms) + 'ms）' : ''}；已勾选 ${checked.length} 个仓库用于读取标签与全量镜像搜索（可多选），点击地址可复制`
+        ? `已探测 ${items.length} 个国内镜像仓库：${usable.length} 个可正常拉取，最快 ${fast}${r.fastest_ms != null ? '（' + Math.round(r.fastest_ms) + 'ms）' : ''}；已勾选 ${checked.length} 个仓库用于读取标签与清单（可多选），点击地址可复制`
         : `已探测 ${items.length} 个国内镜像仓库，当前网络下均不可用；仍可使用内置目录与官方镜像名`;
     }
     const list = $('mirrorList');
@@ -2140,7 +2164,7 @@ const Hub = {
       const using = ok && on && !!cur && m.host === cur;
       return `<div class="mirror-item ${using ? 'active' : ''} ${on ? '' : 'off'}" data-mirror-item="${esc(m.host)}">
         <div class="mi-top">
-          <label class="mi-check ${ok ? '' : 'disabled'}" title="勾选后该镜像仓库参与读取标签、清单与全量镜像搜索"><input type="checkbox" data-mirror-check="${esc(m.host)}" ${on ? 'checked' : ''} ${ok ? '' : 'disabled'}> 启用</label>
+          <label class="mi-check ${ok ? '' : 'disabled'}" title="勾选后该镜像仓库参与读取镜像标签、清单与拉取线路选择"><input type="checkbox" data-mirror-check="${esc(m.host)}" ${on ? 'checked' : ''} ${ok ? '' : 'disabled'}> 启用</label>
           <span class="mi-name">${esc(m.name || m.host)}</span>${badge}
         </div>
         <div class="mi-url" data-mirror-copy="${esc(m.base)}" title="点击复制地址">${esc(m.base)}</div>
@@ -2165,7 +2189,7 @@ const Hub = {
 
   async saveEnabledMirrors(hosts) {
     try {
-      const r = await pywebview.api.hub_set_enabled_mirrors(hosts);
+      const r = await apiCall('hub_set_enabled_mirrors', 10000, hosts);
       if (!r || !r.ok) { setStatus('保存镜像仓库勾选失败：' + esc((r && r.error) || '未知错误'), 'err'); return; }
       this.enabledSet = true;
       this.enabledList = r.enabled_hosts || [];
@@ -2174,8 +2198,8 @@ const Hub = {
       this.renderMirrors();
       this.loadCatalog(false, true);
       const n = this.enabledList.length;
-      if (n) setStatus(`已勾选 ${n} 个国内镜像仓库：${this.enabledList.join('、')}；读取标签与在线搜索全部镜像将使用已勾选的仓库`, 'ok');
-      else setStatus('已取消勾选全部镜像仓库：将无法通过镜像站读取标签与搜索镜像，请至少勾选一个可用仓库', 'warn');
+      if (n) setStatus(`已勾选 ${n} 个国内镜像仓库：${this.enabledList.join('、')}；读取标签、清单与拉取线路将使用已勾选的仓库（全部镜像目录不受影响）`, 'ok');
+      else setStatus('已取消勾选全部镜像仓库：仍可浏览全部镜像目录，但读取镜像标签与清单需至少勾选一个可用仓库', 'warn');
     } catch (e) { setStatus('保存镜像仓库勾选异常：' + esc(String(e)), 'err'); }
   },
 
@@ -2198,13 +2222,14 @@ const Hub = {
   },
 
   async init() {
-    $('hubCategory').innerHTML = HUB_CATEGORIES.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    if (!$('hubCategory').options.length) {
+      $('hubCategory').innerHTML = HUB_CATEGORIES.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    }
     try {
-      this.items = await pywebview.api.hub_catalog() || [];
+      this.items = await apiCall('hub_catalog', 10000) || [];
     } catch (e) {
-      setStatus('加载 Docker Hub 商店失败：' + esc(String(e)), 'err');
-      $('hubCount').textContent = '加载失败';
-      return;
+      this.items = this.items || [];
+      setStatus('加载内置精选镜像失败：' + esc(String((e && e.message) || e)) + '，正在直接加载全部镜像目录…', 'warn');
     }
     this.render();
     if (this.items.length) { this._initSel = this.items[0].id; this.select(this.items[0].id); }
@@ -2223,46 +2248,62 @@ const Hub = {
   },
 
   async loadCatalog(more, quiet) {
-    if (this.dirLoading) return;
+    // 正在加载时又要求重新加载第一页（如改了镜像仓库勾选）：记下来，等当前请求结束再拉一次
+    if (this.dirLoading) { if (!more) this._catReload = true; return; }
     const page = (more && this.dir) ? this.dir.page + 1 : 1;
     this.dirLoading = true;
+    this.dirError = '';
     const moreBtn = more ? $('hubDirMoreBtn') : null;
     if (moreBtn) { moreBtn.disabled = true; moreBtn.textContent = `正在加载第 ${page} 页…`; }
-    if (!quiet) setStatus(more ? `正在加载镜像目录第 ${page} 页…` : '正在读取已勾选国内镜像仓库的镜像目录…', 'running');
+    if (!more) this.render();
+    if (!quiet) setStatus(more ? `正在加载镜像目录第 ${page} 页…` : '正在加载 Docker Hub 全部镜像目录（无需登录，先显示内置精选）…', 'running');
+    let ok = false;
     try {
-      const r = await pywebview.api.hub_catalog_page(page);
+      const r = await apiCall('hub_catalog_page', this.catTimeout(), page);
       if (!r || r.online === false) {
-        const err = (r && r.error) || '未知错误';
-        if (!more) { this.dir = null; this.render(); }
-        if (!quiet) setStatus('镜像目录加载失败：' + err + '；仍可使用内置精选镜像，或输入镜像名点「读取镜像」', 'warn');
-        return;
+        this.dirError = (r && r.error) || '镜像目录服务暂时不可用';
+      } else {
+        const incoming = (r.items || []).map(it => {
+          it.ports = it.ports || []; it.port = it.port || 0; it.volumes = it.volumes || [];
+          it.env = it.env || { TZ: 'Asia/Shanghai' }; it.highlights = it.highlights || []; it.readiness = it.readiness || 'tcp';
+          return it;
+        });
+        for (const it of incoming) {
+          const idx = this.items.findIndex(x => x.id === it.id);
+          if (idx >= 0) { if (!this.items[idx].builtin) Object.assign(this.items[idx], it); }
+          else this.items.push(it);
+        }
+        if (!more || !this.dir) {
+          this.dir = { items: [], total: 0, page: 1, source: '', hosts: [], mirrorHosts: [], skipped: [], hasMore: true, hint: '' };
+        }
+        const seen = new Set(this.dir.items.map(x => x.id));
+        for (const it of incoming) {
+          const ref = this.items.find(x => x.id === it.id) || it;
+          if (!seen.has(ref.id)) { this.dir.items.push(ref); seen.add(ref.id); }
+        }
+        this.dir.page = page;
+        this.dir.total = Number(r.total || 0);
+        this.dir.source = r.source || '';
+        this.dir.hosts = r.hosts || [];
+        this.dir.mirrorHosts = r.mirror_hosts || [];
+        this.dir.skipped = r.skipped || [];
+        this.dir.hasMore = r.source === 'catalog' ? !!r.has_more : true;
+        this.dir.hint = r.hint || '';
+        ok = true;
       }
-      const incoming = (r.items || []).map(it => {
-        it.ports = it.ports || []; it.port = it.port || 0; it.volumes = it.volumes || [];
-        it.env = it.env || { TZ: 'Asia/Shanghai' }; it.highlights = it.highlights || []; it.readiness = it.readiness || 'tcp';
-        return it;
-      });
-      for (const it of incoming) {
-        const idx = this.items.findIndex(x => x.id === it.id);
-        if (idx >= 0) { if (!this.items[idx].builtin) Object.assign(this.items[idx], it); }
-        else this.items.push(it);
+    } catch (e) {
+      this.dirError = String((e && e.message) || e);
+    }
+    this.dirLoading = false;
+    if (!ok) {
+      // 失败/超时：保留已有列表（内置精选或上一次的目录），绝不停留在「正在加载…」
+      if (!more && (!this.dir || !this.dir.items.length)) this.dir = null;
+      this.render();
+      if (!quiet) {
+        setStatus((more ? `加载镜像目录第 ${page} 页失败：` : '加载全部镜像目录失败：') + esc(this.dirError)
+          + '；已保留内置精选镜像，可稍后重试或直接输入镜像名点「读取镜像」', 'warn');
       }
-      if (!more || !this.dir) {
-        this.dir = { items: [], total: 0, page: 1, source: '', hosts: [], mirrorHosts: [], skipped: [], hasMore: true, hint: '' };
-      }
-      const seen = new Set(this.dir.items.map(x => x.id));
-      for (const it of incoming) {
-        const ref = this.items.find(x => x.id === it.id) || it;
-        if (!seen.has(ref.id)) { this.dir.items.push(ref); seen.add(ref.id); }
-      }
-      this.dir.page = page;
-      this.dir.total = Number(r.total || 0);
-      this.dir.source = r.source || '';
-      this.dir.hosts = r.hosts || [];
-      this.dir.mirrorHosts = r.mirror_hosts || [];
-      this.dir.skipped = r.skipped || [];
-      this.dir.hasMore = r.source === 'catalog' ? !!r.has_more : true;
-      this.dir.hint = r.hint || '';
+    } else {
       if (!more && !this._userPicked && this._initSel && this.selected === this._initSel && this.dir.items.length) {
         this._initSel = '';
         this.select(this.dir.items[0].id);
@@ -2271,13 +2312,12 @@ const Hub = {
       }
       if (!quiet) {
         const d = this.dir;
-        setStatus(`镜像目录已加载：来自已勾选镜像仓库 ${(d.hosts || []).join('、') || '-'}，共 ${d.total || '若干'} 个镜像，已显示 ${d.items.length} 个（第 ${page} 页）`, 'ok');
+        setStatus(`镜像目录已加载：来源 ${(d.hosts || []).join('、') || '1ms.run'}，共 ${d.total || '若干'} 个镜像，已显示 ${d.items.length} 个（第 ${page} 页）`, 'ok');
       }
-    } catch (e) {
-      setStatus('镜像目录加载异常：' + String(e), 'err');
-    } finally {
-      this.dirLoading = false;
-      const b = $('hubDirMoreBtn'); if (b) b.disabled = false;
+    }
+    if (this._catReload) {
+      this._catReload = false;
+      setTimeout(() => this.loadCatalog(false, true), 0);
     }
   },
 
@@ -2291,7 +2331,7 @@ const Hub = {
   render() {
     const rawQ = $('hubSearch').value.trim();
     const q = rawQ.toLowerCase();
-    const cat = $('hubCategory').value;
+    const cat = $('hubCategory').value || '全部';
     const more = $('hubMoreBar');
     const searching = !!(this.search && q === this.search.query.toLowerCase() && cat === '全部');
     const diring = !searching && !q && cat === '全部' && !!(this.dir && this.dir.items.length);
@@ -2317,25 +2357,29 @@ const Hub = {
         more.hidden = !canMore;
         if (canMore) {
           more.innerHTML = `<button type="button" class="btn btn-primary btn-sm" id="hubMoreBtn">加载下一页（第 ${s.page + 1} 页）</button>
-            <span class="hint">已显示 ${s.items.length} / 共 ${s.total} 个镜像；可继续翻页查看全部，勾选的镜像仓库越多可检索范围越全</span>`;
+            <span class="hint">已显示 ${s.items.length} / 共 ${s.total} 个镜像；可继续翻页查看全部结果</span>`;
         }
       }
     } else if (diring) {
       const d = this.dir;
-      const hosts = (d.hosts || []).join('、') || '已勾选的国内镜像仓库';
+      const hosts = (d.hosts || []).join('、') || '1ms.run';
       const totalText = d.total ? `共 ${d.total} 个镜像` : '镜像数量未统计';
-      const srcName = d.source === 'catalog' ? '镜像仓库 _catalog 清单' : '1ms.run 全量镜像目录';
-      $('hubCount').textContent = `镜像目录：来自已勾选镜像仓库 ${hosts}，${totalText}，已显示 ${d.items.length} 个（第 ${d.page} 页，${srcName}）`;
+      const srcName = d.source === 'catalog' ? '镜像仓库 _catalog 清单' : '1ms.run 全量镜像目录（免登录）';
+      $('hubCount').textContent = `镜像目录：来源 ${hosts}，${totalText}，已显示 ${d.items.length} 个（第 ${d.page} 页，${srcName}）`;
       if (more) {
         const canMore = d.items.length > 0 && (d.total ? d.items.length < d.total : !!d.hasMore);
         more.hidden = !canMore;
         if (canMore) {
           more.innerHTML = `<button type="button" class="btn btn-primary btn-sm" id="hubDirMoreBtn">加载下一页（第 ${d.page + 1} 页）</button>
-            <span class="hint">已显示 ${d.items.length}${d.total ? ' / 共 ' + d.total : ''} 个镜像；展示的是已勾选的 ${(d.hosts || []).length} 个镜像仓库里的镜像目录，点「加载下一页」继续查看全部</span>`;
+            <span class="hint">已显示 ${d.items.length}${d.total ? ' / 共 ' + d.total : ''} 个镜像；来源 ${esc(hosts)}，点「加载下一页」继续查看全部镜像</span>`;
         }
       }
     } else {
-      $('hubCount').textContent = `共 ${list.length} 个 Docker Hub 镜像（内置精选 ${this.items.filter(x => x.builtin).length} 个）`;
+      const builtinN = this.items.filter(x => x.builtin).length;
+      const allView = !q && cat === '全部';
+      const loadingNote = (allView && this.dirLoading) ? '，正在加载全部镜像目录…' : '';
+      const errNote = (allView && !this.dirLoading && this.dirError) ? '，全部镜像目录暂不可用（已显示内置精选）' : '';
+      $('hubCount').textContent = `共 ${list.length} 个 Docker Hub 镜像（内置精选 ${builtinN} 个${loadingNote}${errNote}）`;
       if (more) more.hidden = true;
     }
     $('hubList').innerHTML = list.length ? list.map(a => {
@@ -2350,7 +2394,7 @@ const Hub = {
          <div class="desc">${esc(a.tagline || a.intro)}</div>
          <div class="meta">${esc(a.repo)}:${esc(a.tag || 'latest')}${(a.ports && a.ports.length) ? ' · :' + a.ports[0] : ''}${tag ? `<span class="hub-search-tag">${tag}</span>` : ''}</div>
        </div>`;
-    }).join('') : `<div class="sp-empty">${searching ? '该关键词没有匹配的镜像，可换个关键词或勾选更多镜像仓库后重试' : (this.dirLoading ? '正在加载已勾选镜像仓库的镜像目录…' : '没有匹配的镜像；可在上方输入镜像名后点「读取镜像」，或点「搜索全部镜像」检索 Docker Hub 全量镜像')}</div>`;
+    }).join('') : `<div class="sp-empty">${searching ? '该关键词没有匹配的镜像，可换个关键词重试' : '没有匹配的镜像；可在上方输入镜像名后点「读取镜像」，或点「搜索全部镜像」检索 Docker Hub 全量镜像'}</div>`;
   },
 
   select(id) {
@@ -2430,7 +2474,7 @@ const Hub = {
   async enrich(item) {
     const seq = ++this.resolveSeq;
     try {
-      const info = await pywebview.api.hub_resolve(`${item.repo}:${item.tag || 'latest'}`);
+      const info = await apiCall('hub_resolve', 40000, `${item.repo}:${item.tag || 'latest'}`);
       if (seq !== this.resolveSeq) return;
       if (!info || !info.ok) {
         if (this.selected === item.id && $('hubTagHint')) $('hubTagHint').textContent = '实时信息读取失败：' + esc((info && info.error) || '未知错误');
@@ -2522,7 +2566,7 @@ const Hub = {
     if (!box) return;
     if (!box.hidden) { box.hidden = true; return; }
     try {
-      const text = await pywebview.api.hub_preview(spec);
+      const text = await apiCall('hub_preview', 15000, spec);
       box.innerHTML = `<div class="hint" style="margin:8px 0 4px">即将部署到 NAS 的 Compose 内容</div><pre class="compose-pre">${esc(text)}</pre>`;
       box.hidden = false;
     } catch (e) { setStatus('生成 Compose 预览失败：' + esc(String(e)), 'err'); }
@@ -2536,7 +2580,7 @@ const Hub = {
     btn.disabled = true; btn.textContent = '读取中…';
     setStatus(`正在读取镜像 ${esc(ref)} 的实时标签与元数据…`, 'running');
     try {
-      const info = await pywebview.api.hub_resolve(ref);
+      const info = await apiCall('hub_resolve', 40000, ref);
       if (!info || !info.ok) {
         setStatus('读取镜像失败：' + esc((info && info.error) || '未知错误'), 'err');
         return;
@@ -2580,12 +2624,12 @@ const Hub = {
     if (moreBtn) moreBtn.disabled = true;
     setStatus(page > 1 ? `正在加载「${esc(q)}」第 ${page} 页镜像…` : `正在搜索 Docker Hub 全部镜像：${esc(q)}…`, 'running');
     try {
-      const r = await pywebview.api.hub_search(q, page);
+      const r = await apiCall('hub_search', 40000, q, page);
       if (!r || !r.online) {
         const reason = String((r && r.error) || '');
         const hostsBlocked = /hosts|127\.0\.0\.1/i.test(reason);
-        setStatus('当前网络无法访问 hub.docker.com 搜索接口' + (hostsBlocked ? '（检测到本机 hosts 将其指向 127.0.0.1）' : '')
-          + '；请确认已勾选 docker.1ms.run 镜像仓库（国内镜像搜索服务），或直接输入镜像名（如 nginx:1.27）点「读取镜像」。'
+        setStatus('当前网络无法访问镜像搜索服务' + (hostsBlocked ? '（检测到本机 hosts 将其指向 127.0.0.1）' : '')
+          + '；可稍后重试，或直接输入镜像名（如 nginx:1.27）点「读取镜像」。'
           + (reason ? ' 原因：' + reason : ''), 'warn');
         return;
       }
@@ -2869,8 +2913,9 @@ $('aiFixBtn').addEventListener('click', () => AiPanel.fix());
 
 (async () => {
   $('deployCode').value = await pywebview.api.default_code();
-  await Store.init();
-  await Hub.init();
+  // 各模块独立启动：商店 / 镜像目录的加载互不阻塞，任一接口慢也不会让 Docker Hub 商店停在空白或加载中
+  Store.init();
+  Hub.init();
   GhToken.init();
   GhOauth.refresh();
   Accel.probe(false);
@@ -3237,7 +3282,7 @@ class Backend:
             return {"online": False, "items": [], "error": str(exc), "total": 0}
 
     def hub_catalog_page(self, page: int = 1) -> dict:
-        """已勾选国内镜像仓库里的镜像目录（分页）：商店列表默认展示这份目录。"""
+        """Docker Hub 全部镜像目录（分页，免登录）：商店列表默认展示这份目录。"""
         try:
             return mirror_catalog(page=int(page or 1))
         except Exception as exc:

@@ -157,7 +157,7 @@ def auth_status() -> dict:
         name = "毫秒镜像账号" if provider == "mirror" else "Docker Hub 账号"
         message = f"已登录 {name}：{cfg.get('username')}（{host}）"
     else:
-        provider, host, message = "", "", "未登录：登录后自动获取仓库 Token，用于镜像站鉴权拉取与更高配额"
+        provider, host, message = "", "", "无需登录即可浏览、筛选并安装全部镜像；登录仅用于自动获取仓库 Token（更高拉取配额 / 私有仓库）"
     return {
         "ok": True,
         "configured": bool(cfg),

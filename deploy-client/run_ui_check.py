@@ -126,7 +126,7 @@ window.__oauth = {mode: '', user: null, client_id: '', pollCount: 0, flow: {stat
 const MIRRORS = __MIRRORS__;
 window.__mirrors = {enabled_set: false, enabled_hosts: (MIRRORS.enabled_hosts || []).slice()};
 window.__hubAuth = {ok: true, configured: false, provider: '', username: '', host: '', has_token: false,
-  token_masked: '', token_expires_in: 0, message: '未登录：登录后自动获取仓库 Token，用于镜像站鉴权拉取与更高配额',
+  token_masked: '', token_expires_in: 0, message: '无需登录即可浏览并一键安装全部 Docker Hub 镜像；登录仅用于自动获取仓库 Token（更高拉取配额 / 私有仓库）',
   providers: [{id: 'mirror', name: '毫秒镜像账号（docker.1ms.run）', hint: '用户名填 1ms 账号，密码填用户中心创建的 Docker 密钥'},
               {id: 'dockerhub', name: 'Docker Hub 官方账号', hint: '用户名 + 密码或个人访问令牌（PAT）'}]};
 const ITEMS = __ITEMS__;
@@ -290,7 +290,7 @@ window.pywebview = { api: {
   hub_logout: async () => {
     window.__calls.push({fn:'hub_logout'});
     Object.assign(window.__hubAuth, {ok: true, configured: false, provider: '', username: '', has_token: false,
-      token_masked: '', token_expires_in: 0, message: '未登录：登录后自动获取仓库 Token，用于镜像站鉴权拉取与更高配额'});
+      token_masked: '', token_expires_in: 0, message: '无需登录即可浏览、筛选并安装全部镜像；登录仅用于自动获取仓库 Token（更高拉取配额 / 私有仓库）'});
     return Object.assign({}, window.__hubAuth);
   },
   hub_resolve: async (ref) => {
@@ -341,10 +341,9 @@ window.pywebview = { api: {
   },
   hub_catalog_page: async (page) => {
     window.__calls.push({fn:'hub_catalog_page', page: page || 1});
+    if (window.__catalogHang) return new Promise(() => {});
+    if (window.__catalogFail) return {online: false, items: [], total: 0, error: window.__catalogFail, hosts: [], skipped: []};
     const enabled = (window.__mirrors.enabled_hosts || []).slice();
-    if (!enabled.length) return {online: false, items: [], total: 0, error: '未勾选任何可用的国内镜像仓库，请至少勾选一个可用仓库', hosts: [], skipped: []};
-    const searchHosts = enabled.filter(h => h === 'docker.1ms.run' || h === 'hub.rat.dev');
-    if (!searchHosts.length) return {online: false, items: [], total: 0, error: enabled.join('、') + ' 不支持列出镜像目录（HTTP 405）', hosts: [], skipped: enabled};
     const mk = (id, repo, desc, official, pulls, stars) => ({id, name: repo, repo, image: repo, tag: 'latest', category: '镜像目录',
       port: 0, ports: [], volumes: [], env: {TZ: 'Asia/Shanghai'}, tagline: desc, intro: desc, highlights: [],
       official, pulls, stars, updated: '2026-12-01', readiness: 'tcp', builtin: false, source: 'mirror_catalog'});
@@ -359,9 +358,9 @@ window.pywebview = { api: {
     };
     const items = PAGES[page || 1] || [];
     return {online: true, items, total: 7, page: page || 1, page_size: 24, source: '1ms',
-      hosts: searchHosts, mirror_hosts: enabled, skipped: enabled.filter(h => !searchHosts.includes(h)),
+      hosts: ['1ms.run'], mirror_hosts: enabled, skipped: [],
       has_more: (page || 1) < 3, error: '',
-      hint: '镜像目录来自已勾选的国内镜像仓库（' + searchHosts.join('、') + '）：共 7 个镜像，当前第 ' + (page || 1) + ' 页'};
+      hint: '镜像目录来自公开全量索引 1ms.run（无需登录）：共 7 个镜像，当前第 ' + (page || 1) + ' 页'};
   },
   accel_status: async (force) => {
     window.__calls.push({fn:'accel_status', force: !!force});
@@ -415,6 +414,8 @@ assert_js = r"""
 
   await sleep(120);
   ok('启动加载部署代码', $('deployCode').value.includes('NASTOOL-DEPLOY-V1'));
+  ok('分类下拉已预先填充（初始化未完成也不会筛成 0 项）', $('hubCategory').options.length === 7 && $('hubCategory').value === '全部',
+     $('hubCategory').options.length + ' | ' + $('hubCategory').value);
   ok('tab初始状态', !$('tabDeploy').hidden && $('tabStore').hidden);
   click(document.querySelector('.tab[data-tab="store"]'));
   await sleep(80);
@@ -780,7 +781,7 @@ assert_js = r"""
   ok('切换到 Docker Hub 商店', $('tabHub').hidden === false && $('tabDeploy').hidden === true && $('tabStore').hidden === true);
   ok('Docker Hub 加速线路提示', $('hubAccelHint').textContent.includes('Docker Hub 自动加速') && $('hubAccelHint').textContent.includes('docker.1ms.run'), $('hubAccelHint').textContent);
   const catCall1 = window.__calls.filter(c => c.fn === 'hub_catalog_page')[0];
-  ok('进入商店即加载已勾选镜像仓库的镜像目录', !!catCall1 && catCall1.page === 1
+  ok('进入商店即自动加载全部镜像目录（无需登录）', !!catCall1 && catCall1.page === 1
      && window.__calls.some(c => c.fn === 'hub_catalog'), JSON.stringify(catCall1));
   ok('商店列表展示已勾选仓库里的镜像目录', document.querySelectorAll('#hubList .app-card').length === 3
      && $('hubList').innerText.includes('alist') && $('hubList').innerText.includes('vaultwarden/server')
@@ -788,8 +789,8 @@ assert_js = r"""
      && document.querySelectorAll('#hubList .hub-search-tag').length === 3
      && document.querySelector('#hubList .hub-search-tag').textContent === '镜像目录',
      document.querySelectorAll('#hubList .app-card').length);
-  ok('镜像目录标注来源仓库与镜像总数', $('hubCount').textContent.includes('镜像目录')
-     && $('hubCount').textContent.includes('docker.1ms.run') && $('hubCount').textContent.includes('共 7 个镜像')
+  ok('镜像目录标注来源与镜像总数', $('hubCount').textContent.includes('镜像目录')
+     && $('hubCount').textContent.includes('来源 1ms.run') && $('hubCount').textContent.includes('共 7 个镜像')
      && $('hubCount').textContent.includes('已显示 3 个') && $('hubCount').textContent.includes('第 1 页'),
      $('hubCount').textContent);
   ok('镜像目录底部提供加载下一页', !$('hubMoreBar').hidden && !!$('hubDirMoreBtn')
@@ -831,9 +832,11 @@ assert_js = r"""
   ok('取消勾选后摘要与拉取线路下拉同步更新', $('mirrorSummary').textContent.includes('已勾选 2 个仓库')
      && $('hubMirror').options.length === 3, $('hubMirror').options.length);
   click($('mirrorClearBtn'));
-  await sleep(120);
-  ok('取消全选后启用列表为空并给出提示', $('mirrorSummary').textContent.includes('已勾选 0 个仓库')
-     && $('status').innerText.includes('无法通过镜像站读取标签'), $('status').innerText.slice(0, 80));
+  await sleep(160);
+  ok('取消勾选全部镜像仓库后仍可直接浏览全部镜像目录', $('mirrorSummary').textContent.includes('已勾选 0 个仓库')
+     && $('status').innerText.includes('已取消勾选全部镜像仓库')
+     && document.querySelectorAll('#hubList .app-card').length === 3
+     && $('hubCount').textContent.includes('镜像目录'), $('status').innerText.slice(0, 90) + ' | ' + $('hubCount').textContent);
   click($('mirrorSelectAllBtn'));
   await sleep(120);
   const allCall = window.__calls.filter(c => c.fn === 'hub_set_enabled_mirrors').pop();
@@ -846,8 +849,10 @@ assert_js = r"""
      && $('hubCount').textContent.includes('镜像目录'), window.__calls.filter(c => c.fn === 'hub_catalog_page').length);
 
   // ---- Docker Hub 账号登录（获取仓库 Token）----
-  ok('Docker Hub 商店显示仓库账号登录入口', !$('hubLoginBtn').hidden && $('hubLogoutBtn').hidden && $('hubAuthChip').hidden
-     && $('hubAuthState').textContent.includes('仓库 Token'), $('hubAuthState').textContent);
+  ok('仓库账号登录为可选项并收在镜像仓库设置面板内', $('mirrorBox').contains($('hubAuthBar'))
+     && !$('hubLoginBtn').hidden && $('hubLogoutBtn').hidden && $('hubAuthChip').hidden
+     && $('hubAuthState').textContent.includes('无需登录') && $('hubAuthState').textContent.includes('仓库 Token'),
+     $('hubAuthState').textContent);
   click($('hubLoginBtn'));
   await sleep(120);
   ok('登录弹窗打开并列出两种登录方式', $('hubLoginModal').classList.contains('show')
@@ -973,7 +978,7 @@ assert_js = r"""
   $('hubSearch').value = 'offline-test';
   click($('hubOnlineBtn'));
   await sleep(150);
-  ok('在线搜索不可达时给出明确提示', $('status').innerText.includes('无法访问 hub.docker.com') && $('hubOnlineBtn').disabled === false, $('status').innerText);
+  ok('在线搜索不可达时给出明确提示', $('status').innerText.includes('无法访问镜像搜索服务') && $('hubOnlineBtn').disabled === false, $('status').innerText);
   $('hubSearch').value = 'plex';
   click($('hubOnlineBtn'));
   await sleep(150);
@@ -1024,6 +1029,29 @@ assert_js = r"""
   ok('镜像目录加载完最后一页后隐藏加载更多', document.querySelectorAll('#hubList .app-card').length === 8
      && $('hubList').innerText.includes('nextcloud') && $('hubList').innerText.includes('alist')
      && $('hubCount').textContent.includes('已显示 7 个') && $('hubMoreBar').hidden === true,
+     document.querySelectorAll('#hubList .app-card').length + ' | ' + $('hubCount').textContent);
+
+  // ---- 镜像目录兜底：后端无响应/报错时不卡在「正在加载…」，始终保留内置精选 ----
+  Hub.dir = null;
+  window.__catTimeoutMs = 160;
+  window.__catalogHang = true;
+  await Hub.loadCatalog(false, false);
+  ok('镜像目录后端无响应时按超时结束加载', Hub.dirLoading === false && $('status').innerText.includes('加载全部镜像目录失败')
+     && $('status').innerText.includes('超时'), $('status').innerText);
+  ok('超时后展示内置精选镜像而不是空列表或加载中', document.querySelectorAll('#hubList .app-card').length >= 16
+     && $('hubList').innerText.includes('Nginx') && $('hubCount').textContent.includes('内置精选 16 个')
+     && !$('hubCount').textContent.includes('正在加载'), $('hubCount').textContent);
+  window.__catalogHang = false;
+  window.__catalogFail = '1ms.run 全量镜像目录：timed out';
+  await Hub.loadCatalog(false, false);
+  ok('目录服务报错时提示原因并保留内置精选', Hub.dirLoading === false && $('status').innerText.includes('1ms.run 全量镜像目录')
+     && $('hubCount').textContent.includes('全部镜像目录暂不可用') && document.querySelectorAll('#hubList .app-card').length >= 16,
+     $('hubCount').textContent);
+  window.__catalogFail = '';
+  window.__catTimeoutMs = 0;
+  await Hub.loadCatalog(false, true);
+  ok('镜像目录恢复后重新展示全部镜像目录', document.querySelectorAll('#hubList .app-card').length === 4
+     && $('hubList').innerText.includes('alist') && $('hubCount').textContent.includes('镜像目录'),
      document.querySelectorAll('#hubList .app-card').length + ' | ' + $('hubCount').textContent);
 
   // ---- GitHub Token 设置 ----

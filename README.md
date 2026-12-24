@@ -11,7 +11,7 @@ Windows 桌面客户端 + NAS 端 Web 工具（Docker Compose 项目）：在电
 
 ## 一、下载与使用
 
-1. 下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.2.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
+1. 下载 `deploy-client/dist/NAS部署助手.exe`，或在 Releases 页面下载最新版附件 `NAS-Deploy-Assistant-v1.0.3.exe`（同一文件，GitHub 附件名只保留 ASCII），双击运行。
 2. 在「部署」页填写 NAS 地址、1Panel 面板端口与 API 密钥，测试连接。
 3. 在「GitHub 商店 / Docker Hub 商店 / 1Panel 应用商店」选择项目，点「一键部署」即可按 Compose 部署到 NAS。
 
@@ -60,12 +60,13 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 - 授权页加速窗口（`login_proxy.py`）：本地 CONNECT 隧道只允许 `github.com` / `*.githubassets.com` / `*.githubusercontent.com` / `*.github.io` / `*.githubapp.com`，其它域名返回 403、非 CONNECT 返回 405、只允许 443 端口；解析走 DoH 真实 IP，仅监听 `127.0.0.1` 随机端口。
 - GitHub 商店：内置精选项目 + 公开仓库主题浏览（全部 Docker / Compose / 自托管 / 家庭实验室 / NAS 存储 / Docker 镜像）+ 关键词搜索分页；仓库有 Compose 文件可一键部署，没有 Compose 的也会完整展示项目介绍。
 
-## 三、Docker Hub 商店（仓库登录 + 镜像目录 + 多选国内镜像仓库 + 全量镜像搜索）
+## 三、Docker Hub 商店（免登录浏览全部镜像 + 镜像目录分页 + 可选仓库账号 / 多选国内镜像仓库）
 
-- **默认展示镜像目录**：进入商店即列出「已勾选国内镜像仓库」里的镜像目录（`docker.1ms.run` / `hub.rat.dev` 走 1ms.run 全量目录接口，含简介、拉取数、Star；其它仓库回退 Registry v2 `/v2/_catalog` 仓库清单），每页 24 个，底部「加载下一页」可一直翻到全部镜像；点击目录里的镜像会自动读取实时标签、端口与数据卷。
-- **仓库账号登录**（可选）：支持「毫秒镜像账号（docker.1ms.run）」与「Docker Hub 官方账号」两种登录方式，登录后用账号向对应仓库认证服务换取仓库 Token，用于鉴权读取标签与清单（凭据只发给对应仓库的认证接口）。
-- **国内镜像仓库多选（勾选界面默认隐藏）**：镜像地址勾选面板默认收起，点击工具栏「镜像仓库设置」可展开/收起；面板列出所有国内镜像加速站（实测可达 / 可拉取状态），每个可用仓库前有复选框，可多选并保存，「勾选全部可用」「取消全选」一键操作；改动后镜像目录会按新的勾选自动刷新。读取镜像标签与清单只使用已勾选的仓库。
-- **全量镜像分页搜索**：点「搜索全部镜像」后通过 `1ms.run` 全量搜索接口按页检索 Docker Hub 全部镜像，结果区显示「已显示 M / 共 N 个镜像（第 P 页）」，底部「加载下一页」可一直翻到全部结果；Docker Hub 官方接口失败时自动回退到该线路并给出提示。
+- **免登录直接浏览全部镜像**：进入商店即自动加载 Docker Hub 全量镜像目录（公开全量索引 `1ms.run`，国内直连、无需登录任何第三方镜像仓库；该服务不可用时并发回退到公开镜像仓库的 Registry v2 `/v2/_catalog` 仓库清单），每页 24 个，底部「加载下一页」可一直翻到全部约 20 万个镜像；点击目录里的镜像会自动读取实时标签、端口与数据卷。是否登录仓库账号、是否勾选镜像仓库都不影响浏览全部镜像目录。
+- **加载兜底，不会卡在「正在加载…」**：目录请求超过 18 秒或服务报错就立即结束加载，列表保留内置精选 16 个镜像并给出原因；首屏先显示内置精选，再无缝切换为全部镜像目录，分类下拉在脚本加载时即填好，任何时刻都不会显示「共 0 个镜像」。
+- **仓库账号登录（可选，收在「镜像仓库设置」面板内）**：支持「毫秒镜像账号（docker.1ms.run）」与「Docker Hub 官方账号」两种登录方式，登录后用账号向对应仓库认证服务换取仓库 Token，用于鉴权读取标签与清单（凭据只发给对应仓库的认证接口）。不登录也能浏览、搜索并安装全部镜像。
+- **国内镜像仓库多选（勾选界面默认隐藏）**：镜像地址勾选面板默认收起，点击工具栏「镜像仓库设置」可展开/收起；面板列出所有国内镜像加速站（实测可达 / 可拉取状态），每个可用仓库前有复选框，可多选并保存，「勾选全部可用」「取消全选」一键操作。勾选只决定读取镜像标签 / 清单与拉取线路用哪些仓库，取消全部勾选后仍可正常浏览全部镜像目录。
+- **全量镜像分页搜索**：点「搜索全部镜像」后通过 `1ms.run` 公开全量搜索接口按页检索 Docker Hub 全部镜像（同样免登录、不依赖镜像仓库勾选），结果区显示「已显示 M / 共 N 个镜像（第 P 页）」，底部「加载下一页」可一直翻到全部结果；Docker Hub 官方接口可达时优先使用官方接口。
 - 拉取镜像时可选择镜像加速线路，安装参数、Compose 源码会自动带上镜像站前缀。
 
 ## 四、目录结构
@@ -84,8 +85,8 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── deploy_engine.py           # 部署引擎（生成 compose / 上传 NAS / 启动）
 │   ├── compose_doctor.py          # Compose 校验与 AI 自动修复
 │   ├── build_client.py            # PyInstaller 打包脚本
-│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（178 项）
-│   ├── test_*.py                  # 离线单元测试（145 项，5 项按环境跳过）
+│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（183 项）
+│   ├── test_*.py                  # 离线单元测试（149 项，5 项按环境跳过）
 │   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
 │   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用
@@ -111,7 +112,7 @@ set SKIP_HUB_LIVE=1
 python -m unittest test_app_store test_accel_ai test_onepanel_store test_dockerhub_store test_github_oauth test_dockerhub_auth test_deploy_engine
 
 python run_ui_check.py             :: 生成前端检查素材 ui_check_build/
-node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 178 项界面断言
+node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 183 项界面断言
 ```
 
 ## 七、安全说明
