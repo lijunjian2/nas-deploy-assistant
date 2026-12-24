@@ -52,6 +52,8 @@ _FLOW: dict = {
     "error": "", "message": "", "client_id": "", "slow_down": 0,
 }
 _FLOW_SEQ = 0
+# 保存的令牌自动校验节流：同一分钟内只在线校验一次，避免网络慢时每次刷新状态都卡住
+_VERIFY_STATE: dict = {"at": 0.0}
 
 
 def client_id_path():
@@ -209,21 +211,58 @@ def _public_flow() -> dict:
     return flow
 
 
-def oauth_status() -> dict:
-    """登录态总览：账号信息、Token 脱敏、OAuth Client ID 配置与 hosts 屏蔽提示。"""
-    from app_store import github_token, github_token_info
+def refresh_token_status(force: bool = False, timeout: float = 6.0) -> dict:
+    """校验本机保存的访问令牌（OAuth 登录或手动 Token），返回最新 Token 状态。
+
+    节流：60 秒内只在线校验一次；网络失败不会清除令牌或判为失效。
+    """
+    from app_store import github_token_info, verify_github_token
 
     info = github_token_info()
+    if not info.get("configured"):
+        return info
+    if info.get("valid") is None or force:
+        now = time.time()
+        if force or now - float(_VERIFY_STATE.get("at") or 0.0) > 60.0:
+            _VERIFY_STATE["at"] = now
+            info = verify_github_token(timeout=timeout)
+    return info
+
+
+def oauth_status() -> dict:
+    """登录态总览：账号信息、Token 脱敏与自动校验状态、OAuth Client ID 配置与 hosts 屏蔽提示。"""
+    from app_store import github_token_info
+
+    info = refresh_token_status()
     profile = load_profile() if info.get("configured") else None
+    kind = info.get("kind", "")
+    saved_at = info.get("saved_at", "")
+    if profile and kind != "oauth":
+        # 兼容旧版本（升级前已授权登录、当时未写入来源元数据）：以账号档案判定为授权登录令牌
+        kind = "oauth"
+        saved_at = saved_at or str(profile.get("saved_at") or "")
     cid = oauth_client_id()
     src = client_id_source()
+    token_valid = info.get("valid")
+    token_hint = ""
+    if info.get("configured"):
+        if token_valid is True:
+            token_hint = str(info.get("message") or "访问令牌已验证")
+        elif token_valid is False:
+            token_hint = str(info.get("message") or "访问令牌已失效，请重新授权登录")
+        else:
+            token_hint = str(info.get("message") or "访问令牌已自动保存，正在验证…")
     return {
         "ok": True,
         "configured": bool(info.get("configured")),
         "masked": info.get("masked", ""),
-        "valid": info.get("valid"),
+        "valid": token_valid,
         "message": info.get("message", ""),
         "source": info.get("source", ""),
+        "kind": kind,
+        "saved_at": saved_at,
+        "token_valid": token_valid,
+        "token_message": token_hint,
         "mode": "oauth" if profile else ("token" if info.get("configured") else ""),
         "user": profile,
         "client_id": cid,
@@ -410,11 +449,12 @@ def oauth_poll(timeout: float = 8.0) -> dict:
     data = data or {}
     token = str(data.get("access_token") or "").strip()
     if http_status == 200 and token:
-        from app_store import _github_request, save_github_token
+        from app_store import _github_request, github_token_info, mark_token_valid, save_github_token
 
-        saved = save_github_token(token)
+        # GitHub 授权服务器已签发的令牌：先立即写入本机凭据文件，避免在线校验偶发超时把已授权令牌误判为保存失败
+        saved = save_github_token(token, verify=False, source="oauth")
         if not saved.get("ok"):
-            msg = str(saved.get("error") or "GitHub 登录凭据校验失败")
+            msg = str(saved.get("error") or "GitHub 登录凭据保存失败")
             with _LOCK:
                 _FLOW.update({"status": "error", "error": msg, "message": msg, "device_code": "", "user_code": ""})
             return {"ok": False, "status": "error", "error": msg, **_public_flow(), "user": None}
@@ -422,14 +462,21 @@ def oauth_poll(timeout: float = 8.0) -> dict:
         u_status, u_data, u_err = _github_request(GITHUB_API + "/user", token=token, timeout=timeout)
         if u_status == 200 and isinstance(u_data, dict) and u_data.get("login"):
             profile = _save_profile(u_data, token)
+            login = str(u_data.get("login") or "")
+            mark_token_valid("访问令牌已随 GitHub 授权自动保存并通过验证（配额 5000 次/小时）")
+            _VERIFY_STATE["at"] = time.time()
         else:
-            # 拿不到资料也不影响登录态（Token 已生效）；用占位信息提示
-            profile = _save_profile({"login": "GitHub 用户", "html_url": "https://github.com"}, token)
+            # 拿不到资料也不影响登录态（Token 已落盘生效）；用占位信息提示，后台自动复核
+            login = "GitHub 用户"
+            profile = _save_profile({"login": login, "html_url": "https://github.com"}, token)
+            _VERIFY_STATE["at"] = 0.0
+        masked = str(github_token_info().get("masked") or saved.get("masked") or "")
+        msg = f"GitHub 授权登录成功，已自动获取并保存访问令牌" + (f"（{masked}）" if masked else "")
         with _LOCK:
-            _FLOW.update({"status": "success", "error": "", "message": "GitHub 授权登录成功",
+            _FLOW.update({"status": "success", "error": "", "message": msg,
                           "device_code": "", "user_code": "", "verification_uri": ""})
-        return {"ok": True, "status": "success", "message": "GitHub 授权登录成功", "user": profile,
-                "flow": _public_flow()}
+        return {"ok": True, "status": "success", "message": msg, "user": profile,
+                "token_saved": True, "token_masked": masked, "flow": _public_flow()}
 
     code = str(data.get("error") or "")
     now = time.time()
@@ -534,6 +581,7 @@ def oauth_logout() -> dict:
     save_github_token("")
     clear_profile()
     oauth_cancel()
+    _VERIFY_STATE["at"] = 0.0
     return oauth_status()
 
 

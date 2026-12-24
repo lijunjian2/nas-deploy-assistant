@@ -33,6 +33,7 @@ GITHUB_API = "https://api.github.com"
 GITHUB_API_BASES = ("https://api.github.com",)
 GITHUB_API_PROXIES = ("https://gh-proxy.com/https://api.github.com",)
 GITHUB_TOKEN_FILE = "github_token.txt"
+GITHUB_TOKEN_META_FILE = "github_token_meta.json"
 GH_API_TTL = 6 * 3600.0
 GH_API_STALE_TTL = 7 * 24 * 3600.0
 _GH_AUTH: dict = {"valid": None, "invalid_at": 0.0, "last": {}}
@@ -432,6 +433,10 @@ def github_token_path():
     return net_accel.cache_dir() / GITHUB_TOKEN_FILE
 
 
+def github_token_meta_path():
+    return net_accel.cache_dir() / GITHUB_TOKEN_META_FILE
+
+
 def github_token() -> str:
     """读取 GitHub Token：优先环境变量 GITHUB_TOKEN/GH_TOKEN，其次本地配置文件。"""
     env = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
@@ -443,9 +448,67 @@ def github_token() -> str:
         return ""
 
 
+def _saved_file_token() -> str:
+    """只读取本机保存的 Token 文件（不含环境变量）。"""
+    try:
+        return github_token_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _candidate_tokens() -> list[tuple[str, str]]:
+    """全部可用的已保存 Token：环境变量与本地文件（去重），供自动降级尝试。"""
+    out: list[tuple[str, str]] = []
+    env = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if env:
+        out.append((env, "env"))
+    file_tok = _saved_file_token()
+    if file_tok and file_tok != env:
+        out.append((file_tok, "file"))
+    return out
+
+
+def _write_token_file(token: str, source: str = "manual") -> None:
+    """把访问令牌写入用户本机配置目录（仅当前用户可读）并记录来源。"""
+    path = github_token_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(token, encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    try:
+        github_token_meta_path().write_text(json.dumps({
+            "source": source or "manual",
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "masked": _mask_token(token),
+        }, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(github_token_meta_path(), 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def _read_token_meta() -> dict:
+    try:
+        data = json.loads(github_token_meta_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def mark_token_valid(message: str = "Token 有效") -> None:
+    """由已成功的 Token 请求（如 OAuth 登录后的 /user）直接标记令牌有效。"""
+    _GH_AUTH.update({"valid": True, "invalid_at": 0.0,
+                     "last": {"route": "直连（Token）", "token": "ok", "message": message}})
+
+
 def github_token_info() -> dict:
     env = bool((os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip())
     token = github_token()
+    meta = _read_token_meta() if token else {}
     return {
         "ok": True,
         "configured": bool(token),
@@ -453,6 +516,8 @@ def github_token_info() -> dict:
         "masked": _mask_token(token),
         "valid": _GH_AUTH.get("valid"),
         "message": str((_GH_AUTH.get("last") or {}).get("message") or ""),
+        "kind": str(meta.get("source") or ("manual" if token else "")),
+        "saved_at": str(meta.get("saved_at") or ""),
         "hosts_hint": net_accel.hosts_block_hint("api.github.com"),
     }
 
@@ -489,8 +554,12 @@ def _github_request(url: str, token: str = "", timeout: float = 8.0) -> tuple[in
         return 0, None, str(exc)
 
 
-def save_github_token(token: str) -> dict:
-    """校验并保存 GitHub Token（写入用户缓存目录，失败不覆盖旧值）。"""
+def save_github_token(token: str, verify: bool = True, source: str = "manual") -> dict:
+    """保存 GitHub Token 到用户本机（失败不覆盖旧值）。
+
+    verify=False 用于「令牌已由 GitHub 授权服务器签发」的 OAuth 场景：先立即落盘，
+    避免在线校验偶发超时把已签发的授权令牌误判为保存失败；配额校验随后自动进行。
+    """
     token = (token or "").strip()
     path = github_token_path()
     if not token:
@@ -498,19 +567,33 @@ def save_github_token(token: str) -> dict:
             path.unlink()
         except OSError:
             pass
+        try:
+            github_token_meta_path().unlink()
+        except OSError:
+            pass
         _GH_AUTH.update({"valid": None, "invalid_at": 0.0, "last": {}})
         return {"ok": True, "configured": False, "masked": "", "message": "已清除 GitHub Token（恢复匿名访问）"}
     if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", token):
         return {"ok": False, "error": "Token 格式不正确：应为 ghp_ 或 github_pat_ 开头的一串字符，且不能包含空格"}
+    if not verify:
+        try:
+            _write_token_file(token, source)
+        except OSError as exc:
+            return {"ok": False, "error": f"写入本地凭据失败：{exc}"}
+        kind = "登录授权" if source == "oauth" else "访问"
+        _GH_AUTH.update({"valid": None, "invalid_at": 0.0,
+                         "last": {"route": "自动保存", "token": "ok",
+                                  "message": f"GitHub {kind}令牌已自动保存到本机（{_mask_token(token)}）"}})
+        return {"ok": True, "configured": True, "verified": False, "masked": _mask_token(token),
+                "message": f"GitHub {kind}令牌已自动保存到本机"}
     status, data, err = _github_request(GITHUB_API + "/rate_limit", token=token, timeout=8.0)
     if status == 200 and isinstance(data, dict):
         try:
-            path.write_text(token, encoding="utf-8")
-            os.chmod(path, 0o600)
+            _write_token_file(token, source)
         except OSError as exc:
             return {"ok": False, "error": f"Token 验证通过但写入本地配置失败：{exc}"}
         _GH_AUTH.update({"valid": True, "invalid_at": 0.0, "last": {"route": "直连（Token）", "token": "ok", "message": "Token 有效"}})
-        return {"ok": True, "configured": True, "masked": _mask_token(token), "message": "Token 验证通过并已保存"}
+        return {"ok": True, "configured": True, "verified": True, "masked": _mask_token(token), "message": "Token 验证通过并已保存"}
     if status == 401:
         _GH_AUTH.update({"valid": False, "invalid_at": time.time(),
                          "last": {"route": "", "token": "invalid", "message": "GitHub Token 无效或已过期（401 Bad credentials）"}})
@@ -522,8 +605,34 @@ def save_github_token(token: str) -> dict:
     return {"ok": False, "error": f"验证 Token 失败：{err or ('HTTP ' + str(status))}"}
 
 
+def verify_github_token(timeout: float = 8.0) -> dict:
+    """校验本机已保存的访问令牌并刷新配额/有效期状态；网络失败不会把令牌判为失效。"""
+    info = github_token_info()
+    token = github_token()
+    if not token:
+        _GH_AUTH.update({"valid": None, "invalid_at": 0.0, "last": {}})
+        return info
+    status, data, err = _github_request(GITHUB_API + "/rate_limit", token=token, timeout=timeout)
+    if status == 200 and isinstance(data, dict):
+        rate = (data.get("resources") or {}).get("core") or data.get("rate") or {}
+        remaining, limit = rate.get("remaining"), rate.get("limit")
+        detail = f"访问令牌已通过 GitHub 验证（配额剩余 {remaining}/{limit} 次/小时）" if remaining is not None and limit else "访问令牌已通过 GitHub 验证"
+        _GH_AUTH.update({"valid": True, "invalid_at": 0.0,
+                         "last": {"route": "直连（Token）", "token": "ok", "message": detail}})
+    elif status == 401:
+        _GH_AUTH.update({"valid": False, "invalid_at": time.time(),
+                         "last": {"route": "", "token": "invalid",
+                                  "message": "GitHub 授权已失效（401），请重新点「GitHub 授权登录」"}})
+    else:
+        # 网络波动/加速线路不可用：保留已保存令牌，不标记失效
+        _GH_AUTH["last"] = {"route": "", "token": "none",
+                            "message": f"暂时无法验证访问令牌（{err or ('HTTP ' + str(status))}），商店请求仍会自动携带该令牌"}
+    return github_token_info()
+
+
 def _github_get(path: str, timeout: float = 8.0, force: bool = False) -> dict:
-    """读取 GitHub API：Token → 直连匿名 → 加速站透传，逐级降级；结果缓存 6 小时，失败回退历史缓存。"""
+    """读取 GitHub API：已保存 Token（环境变量 / 登录授权）→ 直连匿名 → 加速站透传，逐级降级；
+    结果缓存 6 小时，失败回退历史缓存。登录授权得到的 Token 会自动携带，无需手动填写。"""
     if not path.startswith("/"):
         path = "/" + path
     cache_key = f"gh:api:{path}"
@@ -531,42 +640,55 @@ def _github_get(path: str, timeout: float = 8.0, force: bool = False) -> dict:
         cached = net_accel.cache_get(cache_key, ttl=GH_API_TTL)
         if isinstance(cached, dict) and cached:
             return cached
-    token = github_token()
-    if token and _GH_AUTH.get("invalid_at") and time.time() - float(_GH_AUTH["invalid_at"]) < 600:
-        token = ""  # 最近 10 分钟内已确认无效，避免每个仓库重复 401
+    candidates = _candidate_tokens()
+    if candidates and _GH_AUTH.get("invalid_at") and time.time() - float(_GH_AUTH["invalid_at"]) < 600:
+        candidates = []  # 最近 10 分钟内已确认全部 Token 无效，避免每个仓库重复 401
     routes: list[tuple[str, str, str]] = []
-    if token:
-        routes.append((GITHUB_API + path, token, "直连（Token）"))
+    for tok, _kind in candidates:
+        routes.append((GITHUB_API + path, tok, "直连（Token）"))
     routes.append((GITHUB_API + path, "", "直连（匿名）"))
     for base in GITHUB_API_PROXIES:
         routes.append((base + path, "", "加速站 " + base.split("/")[2]))
 
     errors: list[str] = []
-    token_bad = False
+    bad_tokens: set[str] = set()
     rate_limited = False
     for url, tok, label in routes:
         status, data, err = _github_request(url, token=tok, timeout=timeout)
         if status == 200 and isinstance(data, dict):
             net_accel.cache_set(cache_key, data)
-            _GH_AUTH["valid"] = True if tok else _GH_AUTH.get("valid")
+            if tok:
+                _GH_AUTH["valid"] = True
+                _GH_AUTH["invalid_at"] = 0.0
             _GH_AUTH["last"] = {"route": label, "token": "ok" if tok else "none", "message": ""}
             return data
         if status == 401:
             if tok:
-                token_bad = True
+                bad_tokens.add(tok)
                 _GH_AUTH["valid"] = False
                 _GH_AUTH["invalid_at"] = time.time()
-            errors.append(f"{label}：Token 无效或已过期（401 Bad credentials）" if tok else f"{label}：401 未授权")
+                errors.append(f"{label}：Token 无效或已过期（401 Bad credentials）")
+            else:
+                errors.append(f"{label}：401 未授权")
             continue
         if status in (403, 429):
             low = (err or "").lower()
             if status == 429 or "rate limit" in low or "abuse" in low or not low:
                 rate_limited = True
-                errors.append(f"{label}：API 限额已用完（{status} {err or 'rate limit'}）")
+                if tok:
+                    errors.append(f"{label}：已登录 Token 请求被限流（{status} {err or 'rate limit'}）")
+                else:
+                    errors.append(f"{label}：API 限额已用完（{status} {err or 'rate limit'}）")
             else:
                 errors.append(f"{label}：{status} {err}")
             continue
         errors.append(f"{label}：{err or ('HTTP ' + str(status))}")
+
+    # 只有全部已保存 Token 都被 GitHub 401 拒绝时才判定令牌失效（单一 Token 失效自动尝试下一个）
+    token_bad = bool(candidates) and len(bad_tokens) == len(candidates)
+    if token_bad:
+        _GH_AUTH["valid"] = False
+        _GH_AUTH["invalid_at"] = time.time()
 
     stale = net_accel.cache_get(cache_key, ttl=GH_API_STALE_TTL)
     if isinstance(stale, dict) and stale:
@@ -579,9 +701,11 @@ def _github_get(path: str, timeout: float = 8.0, force: bool = False) -> dict:
 
     host_hint = net_accel.hosts_block_hint("api.github.com")
     if token_bad and rate_limited:
-        msg = "GitHub Token 无效（401），且匿名 API 限额已用完（403）"
+        msg = "GitHub 登录 Token 已无效（401），且匿名线路也被限流（403）；请重新点「GitHub 授权登录」"
     elif token_bad:
-        msg = "GitHub Token 无效或已过期（401 Bad credentials），匿名线路也暂时不可用"
+        msg = "GitHub Token 无效或已过期（401 Bad credentials）；请重新点「GitHub 授权登录」"
+    elif rate_limited and candidates:
+        msg = "GitHub 已限流（403/429）：当前自动使用已登录账号的 Token（5000 次/小时配额），请稍后重试；若持续失败可重新点「GitHub 授权登录」刷新令牌"
     elif rate_limited:
         msg = "GitHub 匿名 API 限额已用完（403，每 IP 每小时 60 次）；填入有效 GitHub Token 可提升到 5000 次/小时"
     else:

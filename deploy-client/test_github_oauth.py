@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
@@ -33,6 +34,7 @@ class _Base(unittest.TestCase):
         g.oauth_cancel()
         g.clear_profile()
         app_store._GH_AUTH.update({"valid": None, "invalid_at": 0.0, "last": {}})
+        g._VERIFY_STATE["at"] = 0.0
         g.save_client_id("")
         os.environ.pop("GITHUB_OAUTH_CLIENT_ID", None)
         os.environ.pop("GITHUB_TOKEN", None)
@@ -257,6 +259,159 @@ class DeviceFlowTests(_Base):
         self.assertTrue(st["configured"])
         self.assertEqual(st["mode"], "token")
         self.assertIsNone(st["user"])
+
+
+class AutoTokenPersistTests(_Base):
+    """授权登录后自动获取、保存、验证访问令牌，并自动用于商店/内置精选请求。"""
+
+    def _login(self, fake_request):
+        calls = []
+
+        def fake_post(url, form, timeout=10.0):
+            calls.append((url, dict(form)))
+            if url == g.DEVICE_CODE_URL:
+                return 200, {"device_code": "dev-auto", "user_code": "AUTO-0001",
+                             "verification_uri": "https://github.com/login/device",
+                             "expires_in": 900, "interval": 5}, ""
+            return 200, {"access_token": "gho_autotoken_0123456789abcdef", "scope": "read:user"}, ""
+
+        with mock.patch.object(g, "_oauth_post", side_effect=fake_post), \
+                mock.patch.object(app_store, "_github_request", side_effect=fake_request):
+            g.oauth_start("Iv1.0a1b2c3d4e5f6071")
+            g._FLOW["next_poll"] = 0
+            return g.oauth_poll()
+
+    def test_oauth_token_saved_even_when_online_verify_times_out(self):
+        # 授权服务器已签发令牌；/user 校验网络超时也不能丢令牌，令牌仍应写盘并可后续自动验证
+        def fake_request(url, token="", timeout=8.0):
+            return 0, None, "timed out"
+
+        done = self._login(fake_request)
+        self.assertTrue(done["ok"], done)
+        self.assertEqual(done["status"], "success")
+        self.assertTrue(done["token_saved"])
+        self.assertEqual(app_store.github_token(), "gho_autotoken_0123456789abcdef")
+        token_file = app_store.github_token_path()
+        self.assertTrue(token_file.exists())
+        meta = json.loads(app_store.github_token_meta_path().read_text(encoding="utf-8"))
+        self.assertEqual(meta["source"], "oauth")
+        self.assertEqual(meta["masked"], "gho_…cdef")
+        self.assertIsNone(app_store._GH_AUTH["valid"])
+
+        # 网络恢复后，刷新登录状态会自动完成验证（无需用户再手动填 Token）
+        def fake_ok(url, token="", timeout=8.0):
+            self.assertEqual(token, "gho_autotoken_0123456789abcdef")
+            return 200, {"resources": {"core": {"limit": 5000, "remaining": 4987}}}, ""
+
+        with mock.patch.object(app_store, "_github_request", side_effect=fake_ok):
+            st = g.oauth_status()
+        self.assertTrue(st["configured"])
+        self.assertEqual(st["mode"], "oauth")
+        self.assertTrue(st["token_valid"])
+        self.assertIn("4987/5000", st["token_message"])
+        self.assertEqual(st["kind"], "oauth")
+        self.assertTrue(st["saved_at"])
+
+    def test_oauth_token_verified_immediately_via_user_profile(self):
+        seen = []
+
+        def fake_request(url, token="", timeout=8.0):
+            seen.append((url, token))
+            if url.endswith("/user"):
+                return 200, {"login": "alice", "name": "Alice", "avatar_url": "", "html_url": "https://github.com/alice", "id": 7}, ""
+            return 200, {"resources": {"core": {"limit": 5000, "remaining": 4999}}}, ""
+
+        done = self._login(fake_request)
+        self.assertTrue(done["ok"], done)
+        self.assertIn("已自动获取并保存访问令牌", done["message"])
+        self.assertIn("gho_…cdef", done["message"])
+        st = g.oauth_status()
+        self.assertTrue(st["token_valid"])
+        self.assertIn("通过验证", st["token_message"])
+        # 登录已确认有效：本次状态刷新不再额外请求 /rate_limit
+        self.assertEqual(len(seen), 1)
+
+    def test_saved_oauth_token_is_used_automatically_for_store_requests(self):
+        app_store.save_github_token("gho_autotoken_0123456789abcdef", verify=False, source="oauth")
+        app_store._GH_AUTH.update({"valid": None, "invalid_at": 0.0, "last": {}})
+        seen = []
+
+        def fake_request(url, token="", timeout=8.0):
+            seen.append((url, token))
+            return 200, {"full_name": "jellyfin/jellyfin", "stargazers_count": 30000}, ""
+
+        with mock.patch.object(app_store, "_github_request", side_effect=fake_request):
+            data = app_store._github_get("/repos/jellyfin/jellyfin", force=True)
+        self.assertEqual(data["full_name"], "jellyfin/jellyfin")
+        self.assertEqual(seen[0][1], "gho_autotoken_0123456789abcdef")  # 自动携带已保存令牌
+        self.assertTrue(app_store._GH_AUTH["valid"])
+        info = app_store.github_token_info()
+        self.assertTrue(info["configured"])
+        self.assertEqual(info["kind"], "oauth")
+
+    def test_invalid_env_token_falls_back_to_saved_oauth_token(self):
+        os.environ["GITHUB_TOKEN"] = "ghp_" + "x" * 36
+        app_store.save_github_token("gho_autotoken_0123456789abcdef", verify=False, source="oauth")
+        app_store._GH_AUTH.update({"valid": None, "invalid_at": 0.0, "last": {}})
+        seen = []
+
+        def fake_request(url, token="", timeout=8.0):
+            seen.append(token)
+            if token.startswith("ghp_"):
+                return 401, None, "Bad credentials"
+            if token.startswith("gho_"):
+                return 200, {"full_name": "demo/repo"}, ""
+            return 403, None, "API rate limit exceeded"
+
+        with mock.patch.object(app_store, "_github_request", side_effect=fake_request):
+            data = app_store._github_get("/repos/demo/repo", force=True)
+        self.assertEqual(data["full_name"], "demo/repo")
+        self.assertEqual(seen[:2], ["ghp_" + "x" * 36, "gho_autotoken_0123456789abcdef"])
+        self.assertTrue(app_store._GH_AUTH["valid"])
+
+    def test_rate_limited_with_saved_token_does_not_ask_for_manual_token(self):
+        app_store.save_github_token("gho_autotoken_0123456789abcdef", verify=False, source="oauth")
+        app_store._GH_AUTH.update({"valid": True, "invalid_at": 0.0, "last": {}})
+        with mock.patch.object(app_store, "_github_request", return_value=(429, None, "secondary rate limit")):
+            with self.assertRaises(app_store.DeployError) as ctx:
+                app_store._github_get("/repos/demo/rate-limited-only", force=True)
+        msg = str(ctx.exception)
+        self.assertIn("已登录账号的 Token", msg)
+        self.assertIn("429", msg)
+        self.assertNotIn("匿名 API", msg)
+        self.assertNotIn("填入有效", msg)
+
+    def test_verify_token_network_failure_keeps_token_and_401_marks_invalid(self):
+        app_store.save_github_token("gho_autotoken_0123456789abcdef", verify=False, source="oauth")
+        app_store._GH_AUTH.update({"valid": None, "invalid_at": 0.0, "last": {}})
+        with mock.patch.object(app_store, "_github_request", return_value=(0, None, "timed out")):
+            info = app_store.verify_github_token()
+        self.assertTrue(info["configured"])
+        self.assertIsNone(info["valid"])            # 网络失败不判失效
+        self.assertEqual(app_store.github_token(), "gho_autotoken_0123456789abcdef")
+        with mock.patch.object(app_store, "_github_request", return_value=(401, None, "Bad credentials")):
+            info = app_store.verify_github_token()
+        self.assertFalse(info["valid"])
+        self.assertIn("重新", info["message"])
+        self.assertEqual(app_store.github_token(), "gho_autotoken_0123456789abcdef")  # 令牌保留，重新登录后覆盖
+
+    def test_legacy_oauth_token_without_meta_reports_kind_oauth(self):
+        token = "gho_legacytoken_0123456789abcdef"
+        app_store.github_token_path().write_text(token, encoding="utf-8")
+        g._save_profile({"login": "bob", "html_url": "https://github.com/bob"}, token)
+        app_store.mark_token_valid("访问令牌已通过 GitHub 验证")
+        st = g.oauth_status()
+        self.assertEqual(st["mode"], "oauth")
+        self.assertEqual(st["kind"], "oauth")
+        self.assertTrue(st["saved_at"])
+        self.assertTrue(st["token_valid"])
+
+    def test_oauth_logout_clears_token_meta(self):
+        app_store.save_github_token("gho_autotoken_0123456789abcdef", verify=False, source="oauth")
+        out = g.oauth_logout()
+        self.assertFalse(out["configured"])
+        self.assertEqual(app_store.github_token(), "")
+        self.assertFalse(app_store.github_token_meta_path().exists())
 
 
 class HostsFilterTests(unittest.TestCase):

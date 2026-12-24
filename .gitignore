@@ -20,3 +20,4 @@ deploy-client/package_b64.py
 *.log
 .DS_Store
 Thumbs.db
+deploy-client/dist-autotoken/

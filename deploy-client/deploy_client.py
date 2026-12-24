@@ -25,6 +25,7 @@ from app_store import (
     save_github_token,
     search_github_repos,
     sync_github_info,
+    verify_github_token,
 )
 from github_oauth import (
     oauth_cancel,
@@ -386,12 +387,18 @@ HTML = r"""<!doctype html>
       <button type="button" class="btn btn-ghost btn-sm" id="ghOauthLogoutBtn" hidden>退出登录</button>
       <span class="hint" id="ghOauthState">授权登录后以你的 GitHub 账号访问公共仓库（5000 次/小时，不再被匿名限额 403 拦截）</span>
     </div>
-    <div class="gh-auth-row">
+    <div class="gh-auth-row" id="ghTokenManualRow">
       <span class="gh-auth-title">访问令牌</span>
       <input type="password" id="ghTokenInput" placeholder="ghp_... 或 github_pat_..." autocomplete="off" spellcheck="false">
       <button type="button" class="btn btn-ghost btn-sm" id="ghTokenSaveBtn">保存并验证</button>
       <button type="button" class="btn btn-ghost btn-sm" id="ghTokenClearBtn">清除</button>
       <span class="hint" id="ghTokenState">未配置（匿名 API 每 IP 每小时 60 次，容易被限流 403）</span>
+    </div>
+    <div class="gh-auth-row" id="ghTokenAutoRow" hidden>
+      <span class="gh-auth-title">访问令牌</span>
+      <span class="hub-auth-chip" id="ghTokenAutoChip">已自动保存</span>
+      <span class="hint" id="ghTokenAutoState"></span>
+      <button type="button" class="btn btn-ghost btn-sm" id="ghTokenVerifyBtn">重新验证</button>
     </div>
   </div>
   <div class="store-tools">
@@ -944,6 +951,23 @@ const GhToken = {
       setStatus('GitHub Token 保存异常：' + esc(String(e)), 'err');
     } finally { btn.disabled = false; btn.textContent = '保存并验证'; }
   },
+  async verify() {
+    const btn = $('ghTokenVerifyBtn'), st = $('ghTokenAutoState');
+    if (btn) { btn.disabled = true; btn.textContent = '验证中…'; }
+    try {
+      const r = await pywebview.api.github_token_verify();
+      if (r && r.configured) {
+        const txt = r.message || (r.valid === true ? '访问令牌已验证' : r.valid === false ? '访问令牌已失效，请重新授权登录' : '暂时无法验证访问令牌，稍后再试');
+        if (st) { st.textContent = txt; st.style.color = r.valid === true ? '#166534' : (r.valid === false ? '#b91c1c' : ''); }
+        setStatus('GitHub 访问令牌校验：' + txt, r.valid === true ? 'ok' : 'warn');
+        GhOauth.refresh();
+      } else {
+        setStatus('尚未保存 GitHub 访问令牌', 'warn');
+      }
+    } catch (e) {
+      setStatus('校验 GitHub 访问令牌失败：' + String(e), 'err');
+    } finally { if (btn) { btn.disabled = false; btn.textContent = '重新验证'; } }
+  },
 };
 
 const GhOauth = {
@@ -960,13 +984,29 @@ const GhOauth = {
     this.status = r;
     const user = r.user || null;
     const chip = $('ghOauthUser'), login = $('ghOauthLoginBtn'), logout = $('ghOauthLogoutBtn'), state = $('ghOauthState');
+    const autoRow = $('ghTokenAutoRow'), manualRow = $('ghTokenManualRow');
     if (r.mode === 'oauth' && user && user.login) {
       chip.hidden = false;
       chip.textContent = '已登录：' + user.login + (user.name ? '（' + user.name + '）' : '');
       login.hidden = true; logout.hidden = false;
-      state.textContent = '已通过 GitHub 授权登录' + (r.masked ? '（' + r.masked + '）' : '') + '，公共仓库访问配额 5000 次/小时';
+      state.textContent = '已通过 GitHub 授权登录' + (r.masked ? '（' + r.masked + '）' : '') + '，访问令牌已自动保存到本机，商店与内置精选同步自动携带（5000 次/小时）';
+      // 已用 GitHub 授权自动获取并保存令牌：隐藏手动填写/保存并验证输入框，改为只读的自动令牌状态
+      if (autoRow) autoRow.hidden = false;
+      if (manualRow) manualRow.hidden = true;
+      if ($('ghTokenAutoChip')) $('ghTokenAutoChip').textContent = '已自动保存' + (r.masked ? ' ' + r.masked : '');
+      const ast = $('ghTokenAutoState');
+      if (ast) {
+        const valid = r.token_valid;
+        ast.style.color = valid === true ? '#166534' : (valid === false ? '#b91c1c' : '');
+        ast.textContent = valid === true
+          ? ((r.token_message || '访问令牌已验证') + (r.saved_at ? '，本机保存于 ' + r.saved_at : '') + '；无需手动填写')
+          : (r.token_message || (valid === false ? '访问令牌已失效，请重新授权登录' : '访问令牌已随授权自动保存，正在验证…'));
+      }
+      if ($('ghTokenVerifyBtn')) { $('ghTokenVerifyBtn').hidden = false; $('ghTokenVerifyBtn').disabled = false; $('ghTokenVerifyBtn').textContent = '重新验证'; }
     } else {
       chip.hidden = true; logout.hidden = true; login.hidden = false;
+      if (autoRow) autoRow.hidden = true;
+      if (manualRow) manualRow.hidden = false;
       state.textContent = r.configured
         ? '当前使用手动填写的 Token（' + (r.masked || '') + '），推荐改用 GitHub 授权登录'
         : '授权登录后以你的 GitHub 账号访问公共仓库（5000 次/小时，不再被匿名限额 403 拦截）';
@@ -1110,11 +1150,15 @@ const GhOauth = {
       if (r.status === 'success') {
         this.stopPoll();
         const st = await pywebview.api.github_oauth_status();
+        const masked = (st && st.masked) || r.token_masked || '';
+        if (st && !st.masked && masked) st.masked = masked;
         this.applyStatus(st);
         const u = r.user || (st && st.user) || {};
-        $('ghOauthDoneMsg').textContent = 'GitHub 授权登录成功' + (u.login ? '：' + u.login : '');
+        $('ghOauthDoneMsg').textContent = 'GitHub 授权登录成功' + (u.login ? '：' + u.login : '')
+          + (masked ? '，访问令牌已自动保存（' + masked + '）' : '，访问令牌已自动保存到本机');
         this.step('done');
-        setStatus('GitHub 账号 ' + (u.login || '') + ' 授权登录成功，正在使用你的账号配额重新同步商店…', 'ok');
+        setStatus('GitHub 账号 ' + (u.login || '') + ' 授权登录成功，已自动获取并保存访问令牌' + (masked ? '（' + masked + '）' : '')
+          + '，正在使用你的账号配额同步内置精选…', 'ok');
         if (typeof Store !== 'undefined' && Store.sync) Store.sync(true);
         try { const tk = await pywebview.api.github_token_get(); GhToken.apply(tk); } catch (e) { /* 忽略 */ }
         return;
@@ -1273,8 +1317,12 @@ const Store = {
         }
         if (auth) GhToken.apply({ configured: auth.configured, masked: auth.masked, valid: auth.valid, message: authMsg });
         if (force) {
-          if (!r.updated && authMsg) setStatus('GitHub 信息同步未成功：' + authMsg + '（商店仍可使用内置数据；可在上方填入有效 GitHub Token 解除限流）', 'warn');
-          else setStatus(`GitHub 信息同步完成（自动加速）：更新 ${r.updated} 个项目，耗时 ${r.elapsed_ms || 0} ms` + (authMsg ? `（${authMsg}）` : ''), 'ok');
+          if (!r.updated && authMsg) {
+            const logged = !!(auth && auth.configured);
+            setStatus('GitHub 信息同步未成功：' + authMsg + (logged
+              ? '（已自动携带本机保存的访问令牌重试；商店仍可使用内置数据）'
+              : '（商店仍可使用内置数据；可点上方「GitHub 授权登录」自动获取并保存访问令牌）'), 'warn');
+          } else setStatus(`GitHub 信息同步完成（自动加速）：更新 ${r.updated} 个项目，耗时 ${r.elapsed_ms || 0} ms` + (authMsg ? `（${authMsg}）` : ''), 'ok');
         }
       }
     } catch (e) {
@@ -1805,6 +1853,7 @@ $('syncGithubBtn').addEventListener('click', () => {
 });
 $('ghTokenSaveBtn').addEventListener('click', () => GhToken.save(false));
 $('ghTokenClearBtn').addEventListener('click', () => GhToken.save(true));
+$('ghTokenVerifyBtn').addEventListener('click', () => GhToken.verify());
 $('ghTokenInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); GhToken.save(false); } });
 
 const GhImport = {
@@ -3037,6 +3086,18 @@ class Backend:
     def github_token_save(self, token: str) -> dict:
         try:
             return save_github_token(token or "")
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def github_token_verify(self) -> dict:
+        """校验本机已保存的访问令牌（OAuth 授权自动保存或手动填写），刷新配额/有效性状态。"""
+        try:
+            res = verify_github_token()
+            if res.get("valid") is True:
+                self._emit(f"GitHub 访问令牌验证通过：{res.get('masked') or ''}", "ok")
+            elif res.get("valid") is False:
+                self._emit(res.get("message") or "GitHub 访问令牌已失效，请重新授权登录", "warn")
+            return res
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

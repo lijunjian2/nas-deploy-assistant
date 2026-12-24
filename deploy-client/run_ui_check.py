@@ -197,8 +197,17 @@ window.pywebview = { api: {
     return port && port !== c.port ? c.base.split(`"${c.port}:${c.port}"`).join(`"${port}:${c.port}"`) : c.base;
   },
   store_install: async (...args) => { window.__calls.push({fn:'store_install', args}); return {ok: true}; },
-  github_token_get: async () => ({ok: true, configured: !!window.__ghToken, masked: window.__ghToken ? 'ghp_…test' : '',
-    valid: window.__ghToken ? true : null, message: '', source: window.__ghToken ? 'file' : ''}),
+  github_token_get: async () => ({ok: true, configured: !!window.__ghToken,
+    masked: window.__ghToken ? (window.__oauth.mode === 'oauth' ? 'gho_…test' : 'ghp_…test') : '',
+    valid: window.__ghToken ? true : null, message: '', source: window.__ghToken ? 'file' : '',
+    kind: window.__ghToken ? (window.__oauth.mode === 'oauth' ? 'oauth' : 'manual') : '',
+    saved_at: window.__ghToken ? '2026-12-25 00:20:00' : '', token_valid: window.__ghToken ? true : null,
+    token_message: window.__ghToken ? '访问令牌已通过 GitHub 验证（配额剩余 4999/5000 次/小时）' : ''}),
+  github_token_verify: async () => {
+    window.__calls.push({fn:'github_token_verify'});
+    return {ok: true, configured: !!window.__ghToken, masked: window.__oauth.mode === 'oauth' ? 'gho_…test' : 'ghp_…test',
+      valid: true, message: '访问令牌已通过 GitHub 验证（配额剩余 4999/5000 次/小时）', kind: 'oauth', saved_at: '2026-12-25 00:20:00'};
+  },
   github_token_save: async (token) => {
     window.__calls.push({fn:'github_token_save', token});
     if (!token) { window.__ghToken = ''; return {ok: true, configured: false, masked: '', message: '已清除 GitHub Token（恢复匿名访问）'}; }
@@ -208,8 +217,12 @@ window.pywebview = { api: {
   },
   github_oauth_status: async () => {
     window.__calls.push({fn:'github_oauth_status'});
-    return {ok: true, configured: !!window.__ghToken, masked: window.__ghToken ? 'ghp_…test' : '',
+    const oauthMode = window.__oauth.mode === 'oauth';
+    return {ok: true, configured: !!window.__ghToken, masked: window.__ghToken ? (oauthMode ? 'gho_…test' : 'ghp_…test') : '',
       valid: true, message: '', source: window.__ghToken ? 'file' : '', mode: window.__oauth.mode,
+      kind: oauthMode ? 'oauth' : 'manual', saved_at: '2026-12-25 00:20:00',
+      token_valid: window.__ghToken ? true : null,
+      token_message: window.__ghToken ? '访问令牌已随 GitHub 授权自动保存并通过验证（配额 5000 次/小时）' : '',
       user: window.__oauth.user, client_id: window.__oauth.client_id,
       client_id_source: window.__oauth.client_id_source || (window.__oauth.client_id ? 'file' : ''),
       client_builtin: window.__oauth.client_id_source === 'builtin',
@@ -231,12 +244,15 @@ window.pywebview = { api: {
     if (window.__oauth.pollCount < 2) return {ok: true, status: 'pending', expires_in: 880, message: '等待在 GitHub 授权页确认授权…'};
     window.__oauth.mode = 'oauth'; window.__oauth.user = {login: 'alice', name: 'Alice', html_url: 'https://github.com/alice'};
     window.__oauth.flow = {status: 'success'};
-    return {ok: true, status: 'success', message: 'GitHub 授权登录成功', user: window.__oauth.user};
+    window.__ghToken = 'gho_auto_saved_token_for_ui_check';
+    return {ok: true, status: 'success', message: 'GitHub 授权登录成功，已自动获取并保存访问令牌（gho_…test）',
+      user: window.__oauth.user, token_saved: true, token_masked: 'gho_…test'};
   },
   github_oauth_cancel: async () => { window.__calls.push({fn:'github_oauth_cancel'}); return {ok: true}; },
   github_oauth_logout: async () => {
     window.__calls.push({fn:'github_oauth_logout'});
     window.__oauth.mode = ''; window.__oauth.user = null; window.__oauth.flow = {status: 'idle'};
+    window.__ghToken = '';
     return {ok: true, configured: false, masked: '', mode: '', user: null, hosts_block: '', hosts_block_api: '', flow: {status: 'idle'}};
   },
   github_unblock_hosts: async () => {
@@ -1103,15 +1119,34 @@ assert_js = r"""
   ok('可手动再次打开授权页面', window.__calls.filter(c => c.fn === 'github_oauth_open_verify').length >= 2);
   await sleep(2500);
   ok('授权成功后显示已登录完成页', !$('ghOauthStepDone').hidden && $('ghOauthDoneMsg').textContent.includes('alice'), $('ghOauthDoneMsg').textContent);
+  ok('完成页说明访问令牌已自动保存到本机', $('ghOauthDoneMsg').textContent.includes('访问令牌已自动保存')
+     && $('ghOauthDoneMsg').textContent.includes('gho_…test'), $('ghOauthDoneMsg').textContent);
   ok('顶部显示已登录 GitHub 账号', !$('ghOauthUser').hidden && $('ghOauthUser').textContent.includes('alice') && !$('ghOauthLogoutBtn').hidden && $('ghOauthLoginBtn').hidden, $('ghOauthUser').textContent);
+  ok('登录后隐藏手动的访问令牌输入框与「保存并验证」', $('ghTokenManualRow').hidden === true
+     && getComputedStyle($('ghTokenManualRow')).display === 'none', $('ghTokenManualRow').hidden + '|' + getComputedStyle($('ghTokenManualRow')).display);
+  ok('登录后显示只读的自动保存令牌状态', $('ghTokenAutoRow').hidden === false
+     && $('ghTokenAutoChip').textContent.includes('已自动保存') && $('ghTokenAutoChip').textContent.includes('gho_…test')
+     && $('ghTokenAutoState').textContent.includes('通过验证') && $('ghTokenAutoState').textContent.includes('无需手动填写'),
+     $('ghTokenAutoChip').textContent + ' | ' + $('ghTokenAutoState').textContent);
+  ok('前端登录态记录令牌已验证（后续同步直接携带，无需手动验证）', GhOauth.status && GhOauth.status.mode === 'oauth'
+     && GhOauth.status.token_valid === true && GhOauth.status.masked === 'gho_…test',
+     JSON.stringify(GhOauth.status && {mode: GhOauth.status.mode, token_valid: GhOauth.status.token_valid, masked: GhOauth.status.masked}));
+  ok('登录后内置精选同步使用已保存令牌（无需再验证）', window.__calls.filter(c => c.fn === 'store_sync').length >= 4,
+     window.__calls.filter(c => c.fn === 'store_sync').length);
   const syncCount = window.__calls.filter(c => c.fn === 'store_sync').length;
   ok('授权成功后自动重新同步商店', syncCount >= 4, syncCount);
   click($('ghOauthDoneBtn'));
   await sleep(60);
   ok('完成后关闭弹窗', !$('ghOauthModal').classList.contains('show'));
+  click($('ghTokenVerifyBtn'));
+  await sleep(160);
+  ok('可手动重新验证自动保存的令牌', window.__calls.some(c => c.fn === 'github_token_verify')
+     && $('ghTokenAutoState').textContent.includes('通过验证'), $('ghTokenAutoState').textContent);
   click($('ghOauthLogoutBtn'));
   await sleep(180);
   ok('退出登录后恢复未登录状态', $('ghOauthUser').hidden && !$('ghOauthLoginBtn').hidden && $('ghOauthLogoutBtn').hidden, $('ghOauthState').textContent);
+  ok('退出登录后恢复手动令牌输入行并隐藏自动令牌行', $('ghTokenManualRow').hidden === false
+     && $('ghTokenAutoRow').hidden === true, $('ghTokenManualRow').hidden + '|' + $('ghTokenAutoRow').hidden);
   ok('退出登录调用后端接口', window.__calls.some(c => c.fn === 'github_oauth_logout'));
   // 安装包已内置 OAuth App 时：隐藏 3 步创建说明，直接可获取授权码
   window.__oauth.client_id = 'Ov23liBuiltinDemo0001'; window.__oauth.client_id_source = 'builtin';

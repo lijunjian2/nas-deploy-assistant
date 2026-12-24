@@ -26,7 +26,9 @@ GitHub 匿名 REST API 每个 IP 每小时只有 60 次请求，商店同步、�
 
 1. 商店页顶部点击「登录 GitHub」→ 弹窗内点击「获取授权码」；
 2. 浏览器会自动打开 `github.com/login/device`，把弹窗里的一次性授权码粘贴进去并点 Authorize；
-3. 客户端每 2 秒自动轮询，授权成功后保存只读 Token（scope 仅 `read:user`）并显示你的账号，自动重新同步商店。
+3. 客户端每 2 秒自动轮询，授权成功后**立即自动获取访问令牌（scope 仅 `read:user`）并保存到用户本机**（`%USERPROFILE%\.nas-deploy-assistant\github_token.txt`，权限 600，另有 `github_token_meta.json` 记录来源与保存时间）；保存不再依赖一次在线校验（校验超时也不会丢令牌），随后自动验证并显示配额余量；
+4. 令牌自动用于 GitHub 商店、内置精选同步、公开仓库搜索与项目读取，**无需再手动点「保存并验证」**：登录后界面把手动「访问令牌」输入框隐藏，改为只读的「已自动保存 gho_…xxx · 已验证 · 无需手动填写」状态（附「重新验证」按钮）；
+5. 若令牌被 GitHub 判定失效（401），界面提示重新授权登录；若只是被限流，提示会说明当前已使用你的登录账号配额（5000 次/小时）而不再要求填写 Token。
 
 > **安装包已内置 OAuth App（Client ID `Ov23linbTM9x6J5HXpr1`，Device Flow 已开启）**，安装后直接点「获取授权码」即可，不需要自己创建 OAuth App。
 >
@@ -52,7 +54,7 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 未内置时，弹窗也会给出相同的 3 步创建说明，并把 Client ID 保存到本机配置（仅对当前电脑生效）。
 
 > 说明：`Iv1.0123456789abcdef` 等示例占位值会被程序识别并拒绝，不会提交给 GitHub。
-> 也可以不登录，直接粘贴 GitHub Personal Access Token（scope 至少 `public_repo` 只读亦可）在「访问令牌」栏使用。
+> 也可以不登录，直接粘贴 GitHub Personal Access Token（scope 至少 `public_repo` 只读亦可）在「访问令牌」栏使用；手动 Token 与授权登录令牌共用同一本机存储，二者同时存在时优先使用环境变量，其次登录授权令牌，某个失效会自动尝试下一个。
 
 ### 其他 GitHub 相关能力
 
@@ -85,8 +87,8 @@ GitHub 不允许程序通过 API 创建 OAuth App，因此需要**发布者**在
 │   ├── deploy_engine.py           # 部署引擎（生成 compose / 上传 NAS / 启动）
 │   ├── compose_doctor.py          # Compose 校验与 AI 自动修复
 │   ├── build_client.py            # PyInstaller 打包脚本
-│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（183 项）
-│   ├── test_*.py                  # 离线单元测试（149 项，5 项按环境跳过）
+│   ├── run_ui_check.py + ui_cdp_check.mjs  # 前端无头浏览器断言（190 项）
+│   ├── test_*.py                  # 离线单元测试（157 项，5 项按环境跳过）
 │   ├── dist/NAS部署助手.exe        # 已打包的 Windows 客户端
 │   └── package_b64.py             # 打包时由 build_client.py 自动生成（已忽略）
 ├── app/                           # NAS 端 Web 工具（文件去编号前缀 / 重复清理）FastAPI 应用
@@ -112,7 +114,7 @@ set SKIP_HUB_LIVE=1
 python -m unittest test_app_store test_accel_ai test_onepanel_store test_dockerhub_store test_github_oauth test_dockerhub_auth test_deploy_engine
 
 python run_ui_check.py             :: 生成前端检查素材 ui_check_build/
-node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 183 项界面断言
+node ui_cdp_check.mjs              :: 用 Edge 无头浏览器运行 190 项界面断言
 ```
 
 ## 七、安全说明
